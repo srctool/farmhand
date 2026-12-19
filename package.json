@@ -1,0 +1,20 @@
+{
+  "name": "farmhand-workspace",
+  "private": true,
+  "license": "MPL-2.0",
+  "packageManager": "pnpm@10.24.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "lint": "biome check .",
+    "format": "biome format --write .",
+    "check": "biome check . && pnpm -r build"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
+    "typescript": "^7.0.2"
+  }
+}

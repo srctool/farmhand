@@ -1,0 +1,22 @@
+[package]
+name = "farmhand-sidecar"
+description = "Farmhand's sidecar: JSON-RPC over stdio, chat lifecycle, the permission bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "farmhand-sidecar"
+path = "src/main.rs"
+
+[dependencies]
+farmhand-core = { path = "../farmhand-core" }

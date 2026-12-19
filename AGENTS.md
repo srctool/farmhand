@@ -6,7 +6,7 @@ These instructions apply to every agent (Claude Code, Cursor, Copilot, …) and 
 
 ## 1. Design docs are the source of truth
 
-The design is written **before** code, in the author's notes (the Obsidian vault "Software Engineer", `projects/farmhand/`). Until a mirror exists in this repository, **read the vault; never edit it**. If a note is missing or out of date, say so and stop.
+The design is written **before** code, in the author's notes (the Obsidian vault "Software Engineer", `projects/farmhand/`). The notes are mirrored into [`docs/design/`](docs/design/00%20-%20Overview.md) by `scripts/sync-design-docs.py`: **read them there; never edit `docs/design/` by hand**, and never edit the vault. If a note is missing or out of date, say so and stop.
 
 Before any task, read:
 1. `00 - Overview.md`: scope and Done-when.
@@ -55,7 +55,16 @@ Croft's git model applies to every sprout; the wording follows Bloom's `AGENTS.m
 
 ## 5. Commands
 
-Not yet fixed: the scaffold task (M0) sets the Rust and TypeScript commands and records them here.
+| Task | Command |
+|---|---|
+| Rust checks | `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` |
+| TypeScript | `pnpm install`, `pnpm lint`, `pnpm -r build` |
+| Licences | `cargo deny check licenses bans sources` |
+| Sync the design docs | `scripts/sync-design-docs.py --src <vault>/projects/farmhand` (or set `$FARMHAND_DESIGN_DOCS`) |
+| Check they are current | `scripts/sync-design-docs.py --check` |
+| Flags spike (real `claude`) | `spikes/m0-2-flags.sh` |
+
+Before reporting a task done, all checks pass; report real output, failures included.
 
 ## 6. Code conventions
 
@@ -67,5 +76,5 @@ Not yet fixed: the scaffold task (M0) sets the Rust and TypeScript commands and 
 
 | | |
 |---|---|
-| Milestone | **M0 Spikes**: scaffold and spikes, not started |
-| Next | plan M0 in `plans/M0.md`, then the scaffold task |
+| Milestone | **M0 Spikes**: scaffold and spikes in review (`plans/M0.md`, findings in `plans/spikes/`) |
+| Next | M1 Chat: plan it in `plans/M1.md` |

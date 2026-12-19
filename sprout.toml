@@ -1,0 +1,33 @@
+# Farmhand's manifest. Reference: Croft's Plugin Model; essentials in docs/design/05 - Development.md.
+id = "srctool.farmhand"
+name = "Farmhand"
+version = "0.0.0"
+api = "^0.1"
+license = "MPL-2.0"
+icon = "icon.svg"
+
+[updates]
+source = "github:srctool/farmhand"
+
+[sidecar]
+command = "bin/farmhand-sidecar"
+keepAlive = "while-running"     # stays live while any chat runs
+
+[[parts]]
+id = "chat"
+required = true
+memory = { views = "60MB", sidecar = "30MB" }
+
+[[parts]]
+id = "session-panel"
+
+[[parts]]
+id = "profiles"
+
+[interfaces]
+recommends = ["scm", "terminal", "devices"]
+
+[permissions]
+process = ["claude"]
+fs = ["project:read", "path:~/.claude*:read"]
+env = ["CLAUDE_CONFIG_DIR"]

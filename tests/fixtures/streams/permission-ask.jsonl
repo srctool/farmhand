@@ -1,0 +1,5 @@
+{"type":"system","subtype":"init","cwd":"/work/demo","session_id":"00000000-0000-4000-8000-000000000001","model":"claude-haiku-5-5","permissionMode":"manual"}
+{"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"toolu_touch","name":"Bash","input":{"command":"touch farmhand-spike.txt","description":"Create an empty file"}}]},"session_id":"00000000-0000-4000-8000-000000000001"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_touch","content":"denied by stub","is_error":true}]},"session_id":"00000000-0000-4000-8000-000000000001"}
+{"type":"assistant","message":{"id":"msg_2","role":"assistant","content":[{"type":"text","text":"Refused."}]},"session_id":"00000000-0000-4000-8000-000000000001"}
+{"type":"result","subtype":"success","is_error":false,"result":"Refused.","session_id":"00000000-0000-4000-8000-000000000001","stop_reason":"end_turn","permission_denials":[{"tool_name":"Bash","tool_use_id":"toolu_touch","tool_input":{"command":"touch farmhand-spike.txt"}}]}
