@@ -70,3 +70,24 @@ fn fixtures_hold_no_token_patterns_or_personal_paths() {
         }
     }
 }
+
+#[test]
+fn fr_1_version_flag_prints_a_version_line() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_fake-claude"))
+        .arg("--version")
+        .output()
+        .expect("run");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        fake_claude::DEFAULT_VERSION
+    );
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_fake-claude"))
+        .arg("--version")
+        .env("FARMHAND_FAKE_VERSION", "1.0.0 (Claude Code)")
+        .output()
+        .expect("run");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "1.0.0 (Claude Code)"
+    );
+}

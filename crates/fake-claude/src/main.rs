@@ -22,6 +22,11 @@ fn main() -> ExitCode {
 fn run(opts: &Options, claude_args: &[String]) -> io::Result<()> {
     let stdout = io::stdout();
     let mut out = stdout.lock();
+    if claude_args.iter().any(|a| a == "--version") {
+        let version = std::env::var("FARMHAND_FAKE_VERSION")
+            .unwrap_or_else(|_| fake_claude::DEFAULT_VERSION.to_owned());
+        return writeln!(out, "{version}");
+    }
     if opts.echo {
         return echo(io::stdin().lock(), &mut out);
     }
