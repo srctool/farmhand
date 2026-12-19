@@ -6,6 +6,8 @@
 pub mod chat;
 pub mod permission;
 
+pub mod meta;
+
 /// The sidecar's name, as the manifest's `[sidecar] command` spells it.
 pub const NAME: &str = "farmhand-sidecar";
 
