@@ -13,3 +13,4 @@ pub mod outputs;
 pub mod profiles;
 pub mod store;
 pub mod stream;
+pub mod transcript;

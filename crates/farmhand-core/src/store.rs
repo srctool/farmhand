@@ -186,6 +186,29 @@ impl Store {
         Ok(sessions)
     }
 
+    /// The file of session `id`, looked up in the project folders of `root` (or all of them).
+    /// `id` must be a plain session id: letters, digits and dashes, so it cannot leave the store.
+    pub fn session_file(&self, id: &str, root: Option<&str>) -> Option<PathBuf> {
+        let plain = !id.is_empty()
+            && id.len() <= 100
+            && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        if !plain {
+            return None;
+        }
+        let dirs = match root {
+            Some(r) => project_dirs(&self.projects, r).ok()?,
+            None => fs::read_dir(&self.projects)
+                .ok()?
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect(),
+        };
+        dirs.into_iter()
+            .map(|d| d.join(format!("{id}.jsonl")))
+            .find(|p| p.is_file())
+    }
+
     /// The `id → (size, modified)` signature of every session file now, to compare with an earlier
     /// one when the host reports `fs.changed` ([`changed`]).
     pub fn snapshot(&self) -> Result<Snapshot, StoreError> {
