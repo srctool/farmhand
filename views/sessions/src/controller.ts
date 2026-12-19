@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (C) 2026 Farmhand contributors
+
+/** The session list's state and its calls to the sidecar (F2: FR-9 to FR-11, FR-20). */
+
+import type {
+  Host,
+  Profile,
+  ProfilesList,
+  SessionSummary,
+  SessionsList,
+} from "@srctool/farmhand-protocol";
+import { filterByTitle } from "./model.js";
+
+export type Status = "loading" | "ready" | "error";
+
+export interface State {
+  status: Status;
+  profiles: Profile[];
+  current: string;
+  sessions: SessionSummary[];
+  query: string;
+  /** Why the last load failed, for the "Couldn't read chats for <profile>." row. */
+  error: string | null;
+}
+
+export interface Options {
+  host: Host;
+  root: string;
+  /** A profile to start on; otherwise the sidecar's current one. */
+  profileId?: string;
+}
+
+export class SessionsController {
+  state: State = {
+    status: "loading",
+    profiles: [],
+    current: "",
+    sessions: [],
+    query: "",
+    error: null,
+  };
+  private listeners = new Set<(s: State) => void>();
+  private readonly host: Host;
+  private readonly root: string;
+  /** Guards against an older, slower load overwriting a newer one. */
+  private generation = 0;
+
+  constructor(options: Options) {
+    this.host = options.host;
+    this.root = options.root;
+    if (options.profileId) this.state.current = options.profileId;
+  }
+
+  subscribe(listener: (s: State) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private set(change: Partial<State>): void {
+    this.state = { ...this.state, ...change };
+    for (const l of this.listeners) l(this.state);
+  }
+
+  /** Sessions that match the title search. */
+  visible(): SessionSummary[] {
+    return filterByTitle(this.state.sessions, this.state.query);
+  }
+
+  /** (Re)loads profiles and the current profile's sessions. */
+  async load(): Promise<void> {
+    const generation = ++this.generation;
+    this.set({ status: "loading", error: null });
+    try {
+      const profiles = await this.host.call<ProfilesList>("farmhand.profiles.list", {});
+      if (generation !== this.generation) return;
+      const current = this.state.current || profiles.current;
+      this.set({ profiles: profiles.profiles, current });
+      const list = await this.host.call<SessionsList>("farmhand.sessions.list", {
+        root: this.root,
+        profileId: current,
+      });
+      if (generation !== this.generation) return;
+      this.set({ status: "ready", sessions: list.sessions });
+    } catch (e) {
+      if (generation !== this.generation) return;
+      this.set({ status: "error", error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  setQuery(query: string): void {
+    this.set({ query });
+  }
+
+  /** FR-20: switch profile from the list; a running chat keeps its own profile. */
+  async switchProfile(id: string): Promise<void> {
+    if (id === this.state.current) return;
+    await this.host.call("farmhand.profiles.switch", { id });
+    this.state = { ...this.state, current: id };
+    await this.load();
+  }
+
+  async rename(id: string, title: string): Promise<void> {
+    const clean = title.trim();
+    if (!clean) return;
+    await this.host.call("farmhand.sessions.rename", { id, title: clean });
+    this.set({
+      sessions: this.state.sessions.map((s) => (s.id === id ? { ...s, title: clean } : s)),
+    });
+  }
+
+  async pin(id: string, pinned: boolean): Promise<void> {
+    await this.host.call("farmhand.sessions.pin", { id, pinned });
+    this.set({ sessions: this.state.sessions.map((s) => (s.id === id ? { ...s, pinned } : s)) });
+  }
+
+  /** The store changed (a terminal chat, a new message): reload quietly, keeping what is shown. */
+  async onChanged(): Promise<void> {
+    const generation = ++this.generation;
+    try {
+      const list = await this.host.call<SessionsList>("farmhand.sessions.list", {
+        root: this.root,
+        profileId: this.state.current,
+      });
+      if (generation === this.generation) this.set({ status: "ready", sessions: list.sessions });
+    } catch {
+      // A failed background refresh keeps the last good list.
+    }
+  }
+}
