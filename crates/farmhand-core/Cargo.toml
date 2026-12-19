@@ -10,3 +10,7 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# Reading session lines and the cache file as JSON values; no derive macros (MIT OR Apache-2.0).
+serde_json = "1.0"
