@@ -24,11 +24,14 @@ pub struct SessionMeta {
     pub pinned: bool,
     /// "Delete from list": the session is not shown, its files are untouched.
     pub hidden: bool,
+    /// The session this one was started from (FR-34). Claude Code does not record it in a session
+    /// file, so Farmhand does, when it starts the child.
+    pub parent: Option<String>,
 }
 
 impl SessionMeta {
     fn is_default(&self) -> bool {
-        self.title.is_none() && !self.pinned && !self.hidden
+        self.title.is_none() && !self.pinned && !self.hidden && self.parent.is_none()
     }
 }
 
@@ -38,6 +41,7 @@ pub struct ListedSession {
     pub info: SessionInfo,
     pub title: String,
     pub pinned: bool,
+    pub parent: Option<String>,
 }
 
 /// Why saving failed.
@@ -98,6 +102,12 @@ impl MetaStore {
         self.update(session_id, |m| m.pinned = pinned);
     }
 
+    /// Records that `child` was started from `parent`. A session cannot be its own parent.
+    pub fn set_parent(&mut self, child: &str, parent: Option<&str>) {
+        let parent = parent.filter(|p| *p != child).map(str::to_owned);
+        self.update(child, |m| m.parent = parent);
+    }
+
     /// Hides a session from the list, or shows it again.
     pub fn hide(&mut self, session_id: &str, hidden: bool) {
         self.update(session_id, |m| m.hidden = hidden);
@@ -123,6 +133,7 @@ impl MetaStore {
                 (!meta.hidden).then(|| ListedSession {
                     title: meta.title.unwrap_or_else(|| info.title.clone()),
                     pinned: meta.pinned,
+                    parent: meta.parent,
                     info,
                 })
             })
@@ -141,7 +152,7 @@ impl MetaStore {
         json!({
             "version": 1,
             "sessions": self.entries.iter().map(|(id, m)| (id.clone(), json!({
-                "title": m.title, "pinned": m.pinned, "hidden": m.hidden,
+                "title": m.title, "pinned": m.pinned, "hidden": m.hidden, "parent": m.parent,
             }))).collect::<serde_json::Map<_, _>>(),
         })
     }
@@ -154,6 +165,7 @@ impl MetaStore {
                 title: e["title"].as_str().map(str::to_owned),
                 pinned: e["pinned"].as_bool().unwrap_or(false),
                 hidden: e["hidden"].as_bool().unwrap_or(false),
+                parent: e["parent"].as_str().map(str::to_owned),
             };
             if !meta.is_default() {
                 store.entries.insert(id.clone(), meta);
@@ -397,5 +409,32 @@ mod tests {
         );
         m.rename("a", "Mine");
         assert_eq!(m.overlay(vec![claude_titled])[0].title, "Mine");
+    }
+
+    #[test]
+    fn fr_34_a_parent_is_kept_shown_and_never_the_session_itself() {
+        let mut m = MetaStore::new();
+        m.set_parent("c", Some("p"));
+        m.set_parent("self", Some("self"));
+        let listed = m.overlay(vec![
+            info("c", "C", "2026-01-01"),
+            info("self", "S", "2026-01-02"),
+        ]);
+        assert_eq!(
+            listed
+                .iter()
+                .find(|l| l.info.id == "c")
+                .and_then(|l| l.parent.as_deref()),
+            Some("p")
+        );
+        assert!(
+            listed
+                .iter()
+                .all(|l| l.info.id != "self" || l.parent.is_none())
+        );
+        let back = MetaStore::from_json(&m.to_json());
+        assert_eq!(back.get("c").parent.as_deref(), Some("p"));
+        m.set_parent("c", None);
+        assert_eq!(m, MetaStore::new());
     }
 }

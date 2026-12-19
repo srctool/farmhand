@@ -5,7 +5,8 @@
 //! stop, the permission answer, `mcp.call` for the permission tool, and `farmhand.check`.
 //! Chat events are published to the views as host events `farmhand.chat.event` and `.state`.
 //!
-//! Not here yet: profile and session methods (they need Farmhand's settings through the host).
+//! Profiles and the session list live here too; their settings are kept in the sprout's storage folder.
+//! Not here yet: `sessions.get` (reading a stored transcript), `chat.context/compact/outputs/connectors`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -17,13 +18,18 @@ use croft_protocol::{ErrorCode, RpcError};
 use farmhand_core::claude::{self, ClaudeError, Lookup};
 use farmhand_core::mcp;
 use farmhand_core::options::{Effort, Mode, Options};
-use farmhand_core::profiles::{ConfigDir, ProfileSet};
+use farmhand_core::profiles::{
+    ConfigDir, Profile, ProfileError, ProfileSet, SignIn, StatusCache, run_auth_status,
+    store_folder,
+};
+use farmhand_core::store::Store;
 use farmhand_core::stream::ChatEvent;
 use serde_json::{Value, json};
 use srctool_sprout::{Context, Sprout};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::chat::{ChatManager, ChatSpec, Notice};
+use crate::meta::MetaStore;
 use crate::permission::{Answer, Decision, PermissionBridge, Request};
 use crate::wire;
 
@@ -44,6 +50,8 @@ pub struct Config {
     pub croft: Option<PathBuf>,
     /// Added to every chat's environment (tests point the fake `claude` with these).
     pub extra_env: Vec<(String, String)>,
+    /// The user's home (`None`: `$HOME`); the default profile's store is `<home>/.claude`.
+    pub home: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -58,6 +66,9 @@ pub struct App {
     bridge: PermissionBridge,
     shared: Arc<Mutex<Shared>>,
     profiles: Mutex<ProfileSet>,
+    meta: Mutex<MetaStore>,
+    status: Mutex<StatusCache>,
+    loaded: Mutex<bool>,
     out: UnboundedSender<Notice>,
     forward: Mutex<Option<UnboundedReceiver<Notice>>>,
 }
@@ -109,6 +120,12 @@ fn safe_id(id: &str) -> bool {
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 fn invalid(what: &str) -> RpcError {
     RpcError::with_message(
         ErrorCode::InvalidParams,
@@ -126,6 +143,9 @@ impl App {
             bridge: PermissionBridge::new(bridge_tx),
             shared: Arc::default(),
             profiles: Mutex::new(ProfileSet::new()),
+            meta: Mutex::new(MetaStore::new()),
+            status: Mutex::new(StatusCache::default()),
+            loaded: Mutex::new(false),
             out,
             forward: Mutex::new(Some(forward)),
         });
@@ -276,6 +296,10 @@ impl App {
                 .map_err(|e| rpc_error(e.code(), e.to_string()))?
         };
         self.bridge.chat_started(&chat);
+        if let Some(parent) = params["parentId"].as_str().filter(|p| safe_id(p)) {
+            lock(&self.meta).set_parent(&session, Some(parent));
+            self.persist(&ctx).await;
+        }
         Ok(json!({"chatId": chat, "sessionId": session}))
     }
 
@@ -367,6 +391,236 @@ impl App {
             }
         }
         Ok(Value::Null)
+    }
+
+    // ---- profiles and sessions -------------------------------------------------------------
+
+    fn home(&self) -> PathBuf {
+        self.config
+            .home
+            .clone()
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .unwrap_or_default()
+    }
+
+    /// Reads the saved profiles and session metadata once.
+    async fn load(&self, ctx: &Context) -> Result<(), RpcError> {
+        if *lock(&self.loaded) {
+            return Ok(());
+        }
+        let dir = self.storage(ctx).await?;
+        let read = |name: &str| {
+            std::fs::read_to_string(dir.join(name))
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        };
+        if let Some(v) = read("profiles.json") {
+            *lock(&self.profiles) = ProfileSet::from_json(&v);
+        }
+        *lock(&self.meta) = MetaStore::load(&dir.join("sessions.json"));
+        *lock(&self.loaded) = true;
+        Ok(())
+    }
+
+    /// Saves both. A failure is not fatal for the call that changed something: the change holds in
+    /// memory and the next save retries. Nothing is written inside a profile folder.
+    async fn persist(&self, ctx: &Context) {
+        let Ok(dir) = self.storage(ctx).await else {
+            return;
+        };
+        let folders: Vec<PathBuf> = lock(&self.profiles)
+            .profiles()
+            .iter()
+            .map(|p| store_folder(p, &self.home()))
+            .collect();
+        if folders.iter().any(|f| dir.starts_with(f)) {
+            return;
+        }
+        let _ = std::fs::create_dir_all(&dir);
+        let json = lock(&self.profiles).to_json().to_string();
+        let _ = std::fs::write(dir.join("profiles.json"), json);
+        let refs: Vec<&std::path::Path> = folders.iter().map(PathBuf::as_path).collect();
+        let _ = lock(&self.meta).save(&dir.join("sessions.json"), &refs);
+    }
+
+    fn profile_json(&self, p: &Profile) -> Value {
+        let status =
+            lock(&self.status).get(p, now_secs(), |_| Err(std::io::Error::other("not asked")));
+        let (signed_in, account) = match status.map(|s| s.sign_in) {
+            Some(SignIn::SignedIn { account } | SignIn::Unverified { account }) => {
+                (json!(true), json!(account))
+            }
+            Some(SignIn::SignedOut) => (json!(false), Value::Null),
+            None => (Value::Null, Value::Null),
+        };
+        json!({"id": p.id, "name": p.name, "icon": p.icon, "folder": p.folder, "signedIn": signed_in, "account": account})
+    }
+
+    fn profile_err(e: ProfileError) -> RpcError {
+        rpc_error(e.code(), e.to_string())
+    }
+
+    pub async fn profiles_list(&self, ctx: Context, _params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        let profiles = lock(&self.profiles).clone();
+        Ok(json!({
+            "profiles": profiles.profiles().iter().map(|p| self.profile_json(p)).collect::<Vec<_>>(),
+            "current": profiles.current().map(|p| p.id.clone()),
+        }))
+    }
+
+    pub async fn profiles_add(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        let name = params["name"].as_str().ok_or_else(|| invalid("name"))?;
+        let icon = params["icon"].as_str().unwrap_or("");
+        let folder = params["folder"].as_str().filter(|f| !f.is_empty());
+        let profile = lock(&self.profiles)
+            .add(name, icon, folder)
+            .map_err(Self::profile_err)?
+            .clone();
+        self.persist(&ctx).await;
+        Ok(json!({"profile": self.profile_json(&profile)}))
+    }
+
+    pub async fn profiles_update(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        let id = params["id"].as_str().ok_or_else(|| invalid("id"))?;
+        let profile = lock(&self.profiles)
+            .update(id, params["name"].as_str(), params["icon"].as_str())
+            .map_err(Self::profile_err)?
+            .clone();
+        self.persist(&ctx).await;
+        Ok(json!({"profile": self.profile_json(&profile)}))
+    }
+
+    pub async fn profiles_remove(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        let id = params["id"].as_str().ok_or_else(|| invalid("id"))?;
+        lock(&self.profiles).remove(id).map_err(Self::profile_err)?;
+        lock(&self.status).forget(id);
+        self.persist(&ctx).await;
+        Ok(json!({}))
+    }
+
+    pub async fn profiles_switch(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        let id = params["id"].as_str().ok_or_else(|| invalid("id"))?;
+        let current = lock(&self.profiles)
+            .switch(id)
+            .map_err(Self::profile_err)?
+            .id
+            .clone();
+        self.persist(&ctx).await;
+        Ok(json!({"current": current}))
+    }
+
+    /// Asks `claude auth status` for the profile (cached 10 minutes).
+    pub async fn profiles_status(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        let id = params["id"].as_str().ok_or_else(|| invalid("id"))?;
+        let profile = lock(&self.profiles).get(id).cloned().ok_or_else(|| {
+            rpc_error("farmhand-profile-find-notFound", format!("no profile {id}"))
+        })?;
+        let claude = self.claude()?;
+        let now = now_secs();
+        // A short command; it runs here rather than on a blocking thread.
+        let status = lock(&self.status).get(&profile, now, |cfg| run_auth_status(&claude, cfg));
+        let Some(status) = status else {
+            return Err(rpc_error(
+                "farmhand-claude-auth-signedOut",
+                "claude auth status gave no readable answer",
+            ));
+        };
+        let (signed_in, account, verified) = match status.sign_in {
+            SignIn::SignedIn { account } => (true, account, true),
+            SignIn::Unverified { account } => (true, account, false),
+            SignIn::SignedOut => (false, None, true),
+        };
+        Ok(
+            json!({"signedIn": signed_in, "verified": verified, "account": account, "checkedAt": status.checked_at}),
+        )
+    }
+
+    fn store_for(
+        &self,
+        profile_id: Option<&str>,
+        cache: Option<PathBuf>,
+    ) -> Result<Store, RpcError> {
+        let profiles = lock(&self.profiles);
+        let folder = match profile_id.and_then(|id| profiles.get(id)) {
+            Some(p) => store_folder(p, &self.home()),
+            None if profile_id.is_none() || profiles.profiles().is_empty() => {
+                self.home().join(".claude")
+            }
+            None => {
+                return Err(rpc_error(
+                    "farmhand-profile-find-notFound",
+                    format!("no profile {}", profile_id.unwrap_or("")),
+                ));
+            }
+        };
+        Store::open(&folder, cache)
+            .map_err(|e| rpc_error("farmhand-profile-folder-missing", e.to_string()))
+    }
+
+    /// `farmhand.sessions.list`: the store's sessions for a folder, with renames, pins and parents applied.
+    pub async fn sessions_list(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        let root = params["root"].as_str().ok_or_else(|| invalid("root"))?;
+        let profile = params["profileId"].as_str();
+        let cache = self.storage(&ctx).await?.join(format!(
+            "index-{}.json",
+            profile.map_or_else(|| "default".to_owned(), |p| p.replace(['/', '\\'], "_"))
+        ));
+        let store = self.store_for(profile, Some(cache))?;
+        let sessions = store
+            .list(Some(root))
+            .map_err(|e| rpc_error("farmhand-profile-folder-missing", e.to_string()))?;
+        let query = params["query"].as_str().unwrap_or("").trim().to_lowercase();
+        let active = lock(&self.manager)
+            .as_ref()
+            .map(ChatManager::infos)
+            .unwrap_or_default();
+        let listed = lock(&self.meta).overlay(sessions);
+        let rows: Vec<Value> = listed
+            .into_iter()
+            .filter(|s| query.is_empty() || s.title.to_lowercase().contains(&query))
+            .map(|s| {
+                let state = match active.iter().find(|c| c.session_id == s.info.id) {
+                    Some(c) if c.running => "running",
+                    _ => "idle",
+                };
+                json!({"id": s.info.id, "title": s.title, "pinned": s.pinned,
+                       "lastActivity": s.info.last_time, "state": state, "parentId": s.parent})
+            })
+            .collect();
+        Ok(json!({"sessions": rows, "cursor": null}))
+    }
+
+    pub async fn sessions_rename(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        let id = params["id"]
+            .as_str()
+            .filter(|i| safe_id(i))
+            .ok_or_else(|| invalid("id"))?;
+        let title = params["title"].as_str().ok_or_else(|| invalid("title"))?;
+        lock(&self.meta).rename(id, title);
+        self.persist(&ctx).await;
+        Ok(json!({}))
+    }
+
+    pub async fn sessions_pin(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        let id = params["id"]
+            .as_str()
+            .filter(|i| safe_id(i))
+            .ok_or_else(|| invalid("id"))?;
+        let pinned = params["pinned"]
+            .as_bool()
+            .ok_or_else(|| invalid("pinned"))?;
+        lock(&self.meta).pin(id, pinned);
+        self.persist(&ctx).await;
+        Ok(json!({}))
     }
 
     pub async fn chat_stop(&self, _ctx: Context, params: Value) -> Result<Value, RpcError> {
@@ -464,6 +718,15 @@ pub fn sprout(app: Arc<App>) -> Sprout {
             });
         }};
     }
+    route!("farmhand.profiles.list", profiles_list);
+    route!("farmhand.profiles.add", profiles_add);
+    route!("farmhand.profiles.update", profiles_update);
+    route!("farmhand.profiles.remove", profiles_remove);
+    route!("farmhand.profiles.switch", profiles_switch);
+    route!("farmhand.profiles.status", profiles_status);
+    route!("farmhand.sessions.list", sessions_list);
+    route!("farmhand.sessions.rename", sessions_rename);
+    route!("farmhand.sessions.pin", sessions_pin);
     route!("farmhand.chat.start", chat_start);
     route!("farmhand.chat.send", chat_send);
     route!("farmhand.chat.stop", chat_stop);
