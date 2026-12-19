@@ -38,7 +38,10 @@ export function mount(
     const action = target?.closest<HTMLElement>("[data-action]")?.dataset.action;
     if (action === "new-chat") callbacks.open(null);
     else if (action === "retry") void controller.load();
-    else {
+    else if (action === "toggle-children") {
+      const id = target?.closest<HTMLElement>("[data-id]")?.dataset.id;
+      if (id) controller.toggleChildren(id);
+    } else {
       const id = target?.closest<HTMLElement>(".row[data-id]")?.dataset.id;
       if (id) callbacks.open(id);
     }

@@ -1,5 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Farmhand contributors
 
-/** Placeholder: the shared view arrives with M1. */
-export {};
+export {
+  emptyTabs,
+  keepAlive,
+  MAX_DRAFT,
+  MAX_TABS,
+  type RestoreOptions,
+  restore,
+  STATE_VERSION,
+  snapshot,
+  type Tab,
+  Tabs,
+  type TabsState,
+} from "./tabs.js";
