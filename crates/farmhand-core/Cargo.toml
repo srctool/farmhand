@@ -10,3 +10,7 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+# JSON values for the stream-json codec; no derive macros, so no extra licence exceptions (MIT OR Apache-2.0).
+serde_json = "1.0"
