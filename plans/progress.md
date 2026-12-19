@@ -28,3 +28,9 @@ Ruling: hook output, status, task_*, post-turn summaries, thinking and `rate_lim
 Ruling: `TodoWrite` becomes `tasks` and `ExitPlanMode` becomes `plan`, replacing their `toolUse` rows — FR-5 wants checklists, not tool rows — cost if wrong: the raw tool row is gone; restore it by also emitting `toolUse`.
 Ruling: file attachments and `@` mentions are sent as `@path` text, images are refused until M3-2 — Claude Code reads `@path` in prompts, and image blocks need reading and encoding files — cost if wrong: attachments cannot carry images before M3-2.
 Ruling: `serde_json` (no derive) is the only new dependency — avoids a hand-written JSON parser and the Unicode-3.0 exception derive macros would need (`cargo deny` passes) — cost if wrong: untyped `Value` access; move to derive plus the exception if the protocol types get large.
+
+- 2026-12-19 M1-1 (#1): `farmhand-core::claude` finds `claude` (setting, `$FARMHAND_CLAUDE`, `PATH`) and checks its version; `fake-claude --version` added. F8 view deferred to M1-10 (see Ruling).
+
+Ruling: M1-1 delivers the core only; the F8 screen waits for the chat view (M1-10) — a view needs the sidecar's `farmhand.check` method, which arrives with M1-5 — cost if wrong: F8 lands a few tasks later than the roadmap row implies.
+Ruling: a configured `claude` path that does not exist is an error, never a fallback to `PATH` — the user chose that binary on purpose — cost if wrong: a typo in settings blocks chats until fixed instead of silently using another install.
+Ruling: no `thiserror`; `ClaudeError` implements `Display` and `Error` by hand — avoids the Unicode-3.0 licence exception in `deny.toml` for one small enum — cost if wrong: more boilerplate per error type; adopt `thiserror` with the exception if error enums multiply.
