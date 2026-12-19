@@ -1,5 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Farmhand contributors
 
-/** Placeholder: the chat view arrives with M1. */
-export {};
+export { ChatController, type Options, PERMISSION_METHOD } from "./controller.js";
+export { renderMarkdown } from "./markdown.js";
+export { type Callbacks, mount } from "./mount.js";
+export { buildMessage, insertMention, keyAction, mentionQuery, resumeCommand } from "./prompt.js";
+export { type Blocker, render, type ViewState } from "./render.js";
+export {
+  apply,
+  type Entry,
+  emptyTranscript,
+  markAnswered,
+  pendingPermission,
+  replay,
+  type Transcript,
+} from "./transcript.js";

@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (C) 2026 Farmhand contributors
+
+/** Chat methods and events of docs/design/03 - Protocol.md › Chats, as the chat view uses them. */
+
+export interface Item {
+  text: string;
+  done: boolean;
+}
+
+export interface Attachment {
+  kind: "file" | "image";
+  path: string;
+}
+
+export interface UserMessage {
+  text: string;
+  attachments: Attachment[];
+  mentions: string[];
+}
+
+export type ChatEvent =
+  | { kind: "user"; text: string; attachments: Attachment[] }
+  | { kind: "textDelta"; messageId: string; text: string }
+  | { kind: "text"; messageId: string; markdown: string }
+  | { kind: "toolUse"; id: string; name: string; input: unknown; summary: string }
+  | { kind: "toolResult"; id: string; ok: boolean; summary: string; output: string }
+  | { kind: "plan"; items: Item[] }
+  | { kind: "tasks"; items: Item[] }
+  | { kind: "permission"; requestId: string; tool: string; input: unknown; summary: string }
+  | { kind: "usage"; inputTokens: number; outputTokens: number; contextPercent: number | null }
+  | { kind: "unsupported"; raw: string };
+
+export type RunState = "starting" | "running" | "waiting" | "idle" | "exited";
+
+export interface ChatStateEvent {
+  chatId: string;
+  state: RunState;
+  exitCode?: number | null;
+  /** The last lines the process wrote to stderr, set when it exited without finishing a turn. */
+  stderrTail?: string[];
+}
+
+/** The error codes of the Protocol's Errors table that the chat view reacts to. */
+export const ErrorCodes = {
+  claudeNotFound: "farmhand-claude-find-notFound",
+  claudeTooOld: "farmhand-claude-version-tooOld",
+  signedOut: "farmhand-claude-auth-signedOut",
+  runExited: "farmhand-chat-run-exited",
+  profileFolderMissing: "farmhand-profile-folder-missing",
+} as const;
+
+/** What a view needs from the host: calls to the sidecar. The Croft SDK's client implements it. */
+export interface ChatHost {
+  call<T>(method: string, params?: unknown): Promise<T>;
+}
+
+export type PermissionAnswer = "allowOnce" | "allowChat" | "deny";
