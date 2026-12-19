@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Farmhand contributors
 
-/** Placeholder: the sessions view arrives with M1. */
-export {};
+export { SessionsController, type State, type Status } from "./controller.js";
+export { dayLabel, escapeHtml, filterByTitle, type Group, groupByDay } from "./model.js";
+export { type Callbacks, mount } from "./mount.js";
+export { render } from "./render.js";

@@ -28,7 +28,11 @@ importers:
 
   views/session-panel: {}
 
-  views/sessions: {}
+  views/sessions:
+    dependencies:
+      '@srctool/farmhand-protocol':
+        specifier: workspace:*
+        version: link:../../protocol
 
   views/shared: {}
 
