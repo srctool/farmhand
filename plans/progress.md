@@ -76,6 +76,12 @@ Ruling: the default mode is passed as `--permission-mode manual` explicitly — 
 Ruling: model names are checked against a small character set (and may not start with `-`) instead of a fixed list — new models appear faster than Farmhand releases, but a menu value must never become another flag — cost if wrong: an unusual model id with other characters is refused until the set grows.
 Ruling: a menu change applies from the next message, not mid-turn — one process per turn (FH-5) means no process to reconfigure; `/model` inside a running turn is not used — cost if wrong: a change during a long turn waits for it to end.
 
+- 2026-12-19 M1-7 (#7): `farmhand-core::mcp` builds the per-chat `--mcp-config` (adds the `croft` server, never `--strict-mcp-config`), sets `--permission-prompt-tool mcp__croft__farmhand_permission` and appends the Tend instruction.
+
+Ruling: the server is started as `croft mcp --field <field id>` — Architecture says the instance is started with the chat's field, but `croft mcp` is a stub in Croft v0.2.0 so the flag name is unverified — cost if wrong: change one string in `mcp::config` when the CLI lands.
+Ruling: the config is one file per chat under the sprout's storage folder (`mcp/<chat>.json`, chat key sanitised), refused inside a profile folder — the field differs per chat and Claude Code's folders are never written (NFR-5) — cost if wrong: stale files in storage; the RPC wiring should delete a chat's file when it closes.
+Ruling: the Tend instruction is appended after any system prompt the caller set — keeps user-visible customisation first — cost if wrong: none seen.
+
 - 2026-12-19 M1-6 (#6): `farmhand-sidecar::permission::PermissionBridge` turns Claude Code's `farmhand_permission` call into a `permission` event, waits for the answer (allow once, allow for this chat, deny) and returns the M0-2 JSON; stop denies everything waiting and later requests until the chat starts again.
 
 Ruling: the bridge is logic only; the Croft SDK dependency, the `mcp.call` handler and the manifest's `mcpTools` entry for `farmhand_permission` are one shared "RPC wiring" task for M1-5/6/7/11 instead of being repeated three times — the wiring needs `croft-protocol`/`srctool-sprout` (git tag, `allow-git` in `deny.toml`), tokio and the fake host, none of which the logic needs — cost if wrong: M1-6 is not demonstrable end to end until that task lands.
