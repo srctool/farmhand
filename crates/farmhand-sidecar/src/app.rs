@@ -29,6 +29,9 @@ use crate::wire;
 
 /// The MCP tool Claude Code asks before a tool runs (FH-2).
 pub const PERMISSION_TOOL: &str = "farmhand_permission";
+/// Version of the state `lifecycle.saveState` returns.
+pub const STATE_VERSION: u64 = 1;
+const MAX_RESTORED: usize = 50;
 const TOOL_USE_WAIT: Duration = Duration::from_millis(1500);
 
 /// What the sidecar needs from its surroundings; tests change it, `main` uses the defaults.
@@ -97,6 +100,13 @@ pub fn rpc_error(code: &str, message: impl Into<String>) -> RpcError {
         (None, _) => ErrorCode::InvalidParams,
     };
     RpcError::with_message(base, message.into()).with_data_code(code, None)
+}
+
+/// A session id is what Claude Code writes: letters, digits and dashes. Anything else never reaches `--resume`.
+fn safe_id(id: &str) -> bool {
+    id.len() <= 100
+        && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 fn invalid(what: &str) -> RpcError {
@@ -206,6 +216,7 @@ impl App {
     ) -> Result<ChatSpec, RpcError> {
         let root = params["root"].as_str().ok_or_else(|| invalid("root"))?;
         let mut spec = ChatSpec::new(PathBuf::from(root));
+        spec.profile_id = params["profileId"].as_str().map(str::to_owned);
         spec.config_dir = self.config_dir(params["profileId"].as_str())?;
         let options = Options {
             model: params["model"].as_str().map(str::to_owned),
@@ -268,14 +279,17 @@ impl App {
         Ok(json!({"chatId": chat, "sessionId": session}))
     }
 
+    /// Sends a message to a chat, or (FR-8, restore) to a session: the chat attached to it, or a new
+    /// chat opened on it that resumes the session. The second form needs `root` and `profileId`.
     pub async fn chat_send(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
         self.ensure_forwarder(&ctx);
-        let chat = params["chatId"]
-            .as_str()
-            .ok_or_else(|| invalid("chatId"))?
-            .to_owned();
         let message = wire::user_message(&params["message"])
             .map_err(|e| rpc_error("farmhand-chat-message-unsupported", format!("{e:?}")))?;
+        let chat = match (params["chatId"].as_str(), params["sessionId"].as_str()) {
+            (Some(chat), _) => chat.to_owned(),
+            (None, Some(session)) => self.chat_for_session(&ctx, &params, session).await?,
+            (None, None) => return Err(invalid("chatId or sessionId")),
+        };
         self.bridge.chat_started(&chat);
         let mut guard = lock(&self.manager);
         let manager = guard
@@ -285,6 +299,74 @@ impl App {
             .send(&chat, &message)
             .map_err(|e| rpc_error(e.code(), e.to_string()))?;
         Ok(json!({"chatId": chat}))
+    }
+
+    async fn chat_for_session(
+        &self,
+        ctx: &Context,
+        params: &Value,
+        session: &str,
+    ) -> Result<String, RpcError> {
+        if !safe_id(session) {
+            return Err(invalid("sessionId"));
+        }
+        if let Some(chat) = lock(&self.manager)
+            .as_ref()
+            .and_then(|m| m.find_by_session(session))
+        {
+            return Ok(chat);
+        }
+        let claude = self.claude()?;
+        let spec = self.spec(ctx, params, &format!("open-{session}")).await?;
+        let mut guard = self.manager(claude);
+        let manager = guard.as_mut().ok_or_else(|| invalid("manager"))?;
+        Ok(manager.open(spec, session))
+    }
+
+    /// `lifecycle.saveState`: which chats there are, so a restored Farmhand can attach them again.
+    /// Transcripts are not saved: they are read from Claude Code's store (FH-3).
+    pub async fn save_state(&self, _ctx: Context, _params: Value) -> Result<Value, RpcError> {
+        let chats: Vec<Value> = lock(&self.manager)
+            .as_ref()
+            .map(ChatManager::infos)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| {
+                json!({
+                    "sessionId": c.session_id,
+                    "root": c.root.display().to_string(),
+                    "profileId": c.profile_id,
+                    "running": c.running,
+                })
+            })
+            .collect();
+        Ok(json!({"state": {"version": STATE_VERSION, "chats": chats}}))
+    }
+
+    /// `lifecycle.restoreState`: attaches the saved chats as idle chats (no process; the first message
+    /// resumes). Anything that does not read is skipped: a bad state must not stop the sidecar.
+    pub async fn restore_state(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        let state = &params["state"];
+        if state["version"] != STATE_VERSION {
+            return Ok(Value::Null);
+        }
+        for saved in state["chats"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(MAX_RESTORED)
+        {
+            let (Some(session), Some(root)) = (saved["sessionId"].as_str(), saved["root"].as_str())
+            else {
+                continue;
+            };
+            if safe_id(session) {
+                let p = json!({"root": root, "profileId": saved["profileId"]});
+                // A profile or folder that is gone is skipped; the others still come back.
+                let _ = self.chat_for_session(&ctx, &p, session).await;
+            }
+        }
+        Ok(Value::Null)
     }
 
     pub async fn chat_stop(&self, _ctx: Context, params: Value) -> Result<Value, RpcError> {
@@ -386,6 +468,8 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     route!("farmhand.chat.send", chat_send);
     route!("farmhand.chat.stop", chat_stop);
     route!("farmhand.chat.permission", chat_permission);
+    route!("lifecycle.saveState", save_state);
+    route!("lifecycle.restoreState", restore_state);
     let a = app;
     s.method("mcp.call", move |ctx, p: Value| {
         let a = a.clone();

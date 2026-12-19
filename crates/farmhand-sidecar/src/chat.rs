@@ -100,10 +100,22 @@ impl std::fmt::Display for ChatError {
 
 impl std::error::Error for ChatError {}
 
+/// A chat as a freeze sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatInfo {
+    pub chat_id: ChatId,
+    pub session_id: String,
+    pub root: PathBuf,
+    pub profile_id: Option<String>,
+    pub running: bool,
+}
+
 /// What a chat is started with; the session and process come from the runner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatSpec {
     pub root: PathBuf,
+    /// The Farmhand profile id the chat belongs to (kept so a restore can put it back).
+    pub profile_id: Option<String>,
     /// The profile's `CLAUDE_CONFIG_DIR` (`None` = unset, the default profile).
     pub config_dir: Option<String>,
     pub model: Option<String>,
@@ -120,6 +132,7 @@ impl ChatSpec {
     pub fn new(root: PathBuf) -> ChatSpec {
         ChatSpec {
             root,
+            profile_id: None,
             config_dir: None,
             model: None,
             effort: None,
@@ -299,6 +312,30 @@ impl ChatManager {
             }
         });
         Ok(())
+    }
+
+    /// The chat attached to a session, if there is one.
+    pub fn find_by_session(&self, session_id: &str) -> Option<ChatId> {
+        lock(&self.chats)
+            .iter()
+            .find(|(_, c)| c.session_id == session_id)
+            .map(|(id, _)| id.clone())
+    }
+
+    /// Every chat, for freezing: what a restore needs to attach them again.
+    pub fn infos(&self) -> Vec<ChatInfo> {
+        let mut all: Vec<ChatInfo> = lock(&self.chats)
+            .iter()
+            .map(|(id, c)| ChatInfo {
+                chat_id: id.clone(),
+                session_id: c.session_id.clone(),
+                root: c.spec.root.clone(),
+                profile_id: c.spec.profile_id.clone(),
+                running: c.process.is_some(),
+            })
+            .collect();
+        all.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
+        all
     }
 
     /// The session id of a chat.
