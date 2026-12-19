@@ -3,6 +3,8 @@
 
 //! The sidecar's library half: RPC wiring over `farmhand-core`. Empty until M1 (M1-5, M1-6).
 
+pub mod meta;
+
 /// The sidecar's name, as the manifest's `[sidecar] command` spells it.
 pub const NAME: &str = "farmhand-sidecar";
 

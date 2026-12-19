@@ -18,6 +18,7 @@ name = "farmhand-sidecar"
 version = "0.0.0"
 dependencies = [
  "farmhand-core",
+ "serde_json",
 ]
 
 [[package]]
