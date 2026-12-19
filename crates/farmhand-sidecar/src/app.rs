@@ -6,7 +6,7 @@
 //! Chat events are published to the views as host events `farmhand.chat.event` and `.state`.
 //!
 //! Profiles and the session list live here too; their settings are kept in the sprout's storage folder.
-//! Not here yet: `sessions.get` (reading a stored transcript), `chat.context/compact/outputs/connectors`.
+//! Not here yet: `chat.context/compact/outputs/connectors`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -24,6 +24,7 @@ use farmhand_core::profiles::{
 };
 use farmhand_core::store::Store;
 use farmhand_core::stream::ChatEvent;
+use farmhand_core::transcript;
 use serde_json::{Value, json};
 use srctool_sprout::{Context, Sprout};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -107,7 +108,9 @@ pub fn rpc_error(code: &str, message: impl Into<String>) -> RpcError {
     };
     let base = match (number.and_then(ErrorCode::sprout), code) {
         (Some(c), _) => c,
-        (None, "farmhand-chat-find-notFound") => ErrorCode::NotFound,
+        (None, "farmhand-chat-find-notFound" | "farmhand-session-find-notFound") => {
+            ErrorCode::NotFound
+        }
         (None, _) => ErrorCode::InvalidParams,
     };
     RpcError::with_message(base, message.into()).with_data_code(code, None)
@@ -597,6 +600,27 @@ impl App {
         Ok(json!({"sessions": rows, "cursor": null}))
     }
 
+    /// `farmhand.sessions.get`: a window of a stored session as chat events (FR-8). Without
+    /// `fromEvent` it is the last `count` events; `count` is 200 by default and at most 500.
+    pub async fn sessions_get(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        let id = params["id"].as_str().ok_or_else(|| invalid("id"))?;
+        let store = self.store_for(params["profileId"].as_str(), None)?;
+        let path = store
+            .session_file(id, params["root"].as_str())
+            .ok_or_else(|| {
+                rpc_error("farmhand-session-find-notFound", format!("no session {id}"))
+            })?;
+        let events = transcript::read_events(&path)
+            .map_err(|e| rpc_error("farmhand-session-find-notFound", e.to_string()))?;
+        let from = params["fromEvent"].as_u64().map(|n| n as usize);
+        let count = params["count"]
+            .as_u64()
+            .map_or(200, |n| (n as usize).clamp(1, 500));
+        let (shown, total) = transcript::window(events, from, count);
+        Ok(json!({"events": shown.iter().map(wire::event).collect::<Vec<_>>(), "total": total}))
+    }
+
     pub async fn sessions_rename(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
         self.load(&ctx).await?;
         let id = params["id"]
@@ -725,6 +749,7 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     route!("farmhand.profiles.switch", profiles_switch);
     route!("farmhand.profiles.status", profiles_status);
     route!("farmhand.sessions.list", sessions_list);
+    route!("farmhand.sessions.get", sessions_get);
     route!("farmhand.sessions.rename", sessions_rename);
     route!("farmhand.sessions.pin", sessions_pin);
     route!("farmhand.chat.start", chat_start);

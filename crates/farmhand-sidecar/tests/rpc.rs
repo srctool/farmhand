@@ -799,3 +799,50 @@ async fn fr_19_profiles_add_switch_update_remove_and_persist_without_touching_th
     assert_eq!(l["profiles"].as_array().map(Vec::len), Some(1));
     let _ = std::fs::remove_dir_all(&host.storage);
 }
+
+#[tokio::test]
+async fn fr_8_sessions_get_returns_a_window_of_the_stored_conversation() {
+    let mut host = ready("simple-reply", &[]).await;
+    let root = "/work/app";
+    let dir = host
+        .storage
+        .join("home/.claude/projects")
+        .join(farmhand_core::store::encode_project_key(root));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let lines: Vec<String> = (0..5)
+        .map(|i| json!({"type": "user", "cwd": root, "message": {"content": format!("m{i}")}}).to_string())
+        .chain([json!({"type": "assistant", "message": {"id": "a", "content": [{"type": "text", "text": "ok"}]}}).to_string()])
+        .collect();
+    std::fs::write(dir.join("sess-1.jsonl"), lines.join("\n")).expect("file");
+    let get = |extra: Value| {
+        let mut p = json!({"profileId": null, "root": root, "id": "sess-1"});
+        p.as_object_mut()
+            .expect("object")
+            .extend(extra.as_object().expect("object").clone());
+        p
+    };
+    let r = host
+        .request("farmhand.sessions.get", get(json!({"count": 2})))
+        .await
+        .outcome
+        .expect("get");
+    assert_eq!(r["total"], 6);
+    assert_eq!(r["events"][0]["text"], "m4", "the last events by default");
+    assert_eq!(r["events"][1]["kind"], "text");
+    let r = host
+        .request(
+            "farmhand.sessions.get",
+            get(json!({"fromEvent": 1, "count": 2})),
+        )
+        .await
+        .outcome
+        .expect("get");
+    assert_eq!(r["events"][0]["text"], "m1");
+    for bad in ["../sess-1", "nope", "a/b", ""] {
+        let e = host
+            .request("farmhand.sessions.get", get(json!({"id": bad})))
+            .await;
+        assert!(e.outcome.is_err(), "{bad:?}");
+    }
+    let _ = std::fs::remove_dir_all(&host.storage);
+}

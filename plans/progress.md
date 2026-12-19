@@ -142,3 +142,9 @@ Ruling: `profiles.list` shows `signedIn: null` until `profiles.status` has asked
 Ruling: `profiles.status` runs `claude auth status` on the request thread — a short command, `Unverified` is reported as `signedIn: true, verified: false` (M0-4) — cost if wrong: a slow claude stalls other requests for a moment.
 Ruling: `sessions.list` returns all matches with `cursor: null` and filters `query` by title — the store index is cached and a folder's list is small — cost if wrong: very large folders send a long list.
 Not done: `sessions.get` (reads a stored transcript into ChatEvents; needs a stored-line decoder), `chat.context/compact/outputs/connectors`, and a test for `profiles.status` (the fake claude has no `auth status`). They need their own tasks.
+- 2026-12-19 M1-61 (#61): `farmhand.sessions.get` reads a stored session as ChatEvents (`farmhand-core/src/transcript.rs`, `Store::session_file`).
+
+Ruling: a stored file is read with the live stream decoder for `user` and `assistant` lines; every other line type, side-chain turns, meta lines and compaction summaries are skipped, never `unsupported` — the file is Claude Code's, not a protocol we cover, and a person should see only the conversation — cost if wrong: a skipped line type that matters is missing from the history.
+Ruling: without `fromEvent` the window is the last `count` events (default 200, max 500) — a chat opens at its end — cost if wrong: the view asks for `fromEvent: 0` to read from the start.
+Ruling: lines over 8 MiB are skipped and `total` counts events after skipping — a pasted image must not stall the read — cost if wrong: such a turn is missing.
+Ruling: a missing or non-plain session id answers `farmhand-session-find-notFound` — an id with `/` or `..` must never leave the store — cost if wrong: an odd real id is refused.
