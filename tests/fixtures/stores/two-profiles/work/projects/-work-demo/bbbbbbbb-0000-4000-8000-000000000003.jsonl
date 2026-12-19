@@ -1,0 +1,2 @@
+{"parentUuid":null,"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"Review the release notes"}]},"uuid":"u1","timestamp":"2026-12-17T10:00:00.000Z","cwd":"/work/demo","sessionId":"bbbbbbbb-0000-4000-8000-000000000003"}
+{"parentUuid":"u1","isSidechain":false,"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"text","text":"Looks fine."}]},"uuid":"a1","timestamp":"2026-12-17T10:00:09.000Z","cwd":"/work/demo","sessionId":"bbbbbbbb-0000-4000-8000-000000000003"}
