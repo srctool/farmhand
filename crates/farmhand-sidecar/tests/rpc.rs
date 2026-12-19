@@ -423,3 +423,189 @@ async fn fr_1_check_reports_the_claude_it_found_or_the_farmhand_error() {
         .outcome
         .expect_err("missing claude");
 }
+
+fn record_of(host: &Host) -> Vec<String> {
+    std::fs::read_to_string(host.storage.join("record.txt"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+async fn ready_recording(stream: &str, extra: &[(&str, &str)]) -> Host {
+    // The record file sits in the storage folder, which the host owns and removes.
+    let storage = std::env::temp_dir().join(format!(
+        "farmhand-rpc-storage-{}-{}",
+        std::process::id(),
+        rand_id()
+    ));
+    std::fs::create_dir_all(&storage).expect("storage");
+    let record = storage.join("record.txt").display().to_string();
+    let mut all: Vec<(&str, &str)> = extra.to_vec();
+    all.push(("FARMHAND_FAKE_RECORD", record.as_str()));
+    let mut host = start(config(stream, &all, &storage));
+    host.storage = storage;
+    let params = InitializeParams {
+        api_version: croft_protocol::api_version(),
+        sprout: SproutInfo {
+            id: "srctool.farmhand".into(),
+            version: "0.0.0".into(),
+        },
+        field: IdRef {
+            id: "software".into(),
+        },
+        device: IdRef { id: "local".into() },
+        locale: "en".into(),
+        theme: json!({}),
+    };
+    host.request("initialize", serde_json::to_value(params).expect("json"))
+        .await;
+    host.send(handshake::initialized()).await;
+    host
+}
+
+#[tokio::test]
+async fn fr_8_a_message_to_a_session_resumes_it_in_a_new_chat() {
+    let mut host = ready_recording("simple-reply", &[]).await;
+    let sid = "0f4a9c1e-7b2d-4e6a-9c3b-5d8e1a2b3c4d";
+    let r = host
+        .request(
+            "farmhand.chat.send",
+            json!({"sessionId": sid, "root": std::env::temp_dir().display().to_string(), "profileId": "personal",
+                   "message": {"text": "continue", "attachments": [], "mentions": []}}),
+        )
+        .await;
+    let chat = r.outcome.expect("send by session works")["chatId"].clone();
+    host.until(is_state("idle")).await;
+    assert!(
+        record_of(&host)
+            .iter()
+            .any(|l| l.starts_with("argv ") && l.contains(&format!("--resume {sid}")))
+    );
+    // The second message finds the same chat instead of opening another.
+    let again = host
+        .request(
+            "farmhand.chat.send",
+            json!({"sessionId": sid, "root": "/x", "message": {"text": "more"}}),
+        )
+        .await;
+    assert_eq!(again.outcome.expect("second send")["chatId"], chat);
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+#[tokio::test]
+async fn fr_8_a_session_id_that_could_be_a_flag_is_refused() {
+    let mut host = ready("simple-reply", &[]).await;
+    for bad in ["--dangerously-skip-permissions", "a b", "../x", ""] {
+        let r = host
+            .request(
+                "farmhand.chat.send",
+                json!({"sessionId": bad, "root": "/x", "message": {"text": "x"}}),
+            )
+            .await;
+        assert!(r.outcome.is_err(), "{bad:?}");
+    }
+}
+
+#[tokio::test]
+async fn fr_27_save_state_lists_chats_without_transcripts_and_says_which_run() {
+    let mut host = ready("simple-reply", &[("FARMHAND_FAKE_HOLD", "1")]).await;
+    let empty = host
+        .request("lifecycle.saveState", json!({}))
+        .await
+        .outcome
+        .expect("save");
+    assert_eq!(empty["state"], json!({"version": 1, "chats": []}));
+    let root = std::env::temp_dir().display().to_string();
+    host.request(
+        "farmhand.chat.start",
+        json!({"root": root, "profileId": "personal", "message": {"text": "go"}}),
+    )
+    .await
+    .outcome
+    .expect("start");
+    host.until(is_state("running")).await;
+    let saved = host
+        .request("lifecycle.saveState", json!({}))
+        .await
+        .outcome
+        .expect("save");
+    let chats = saved["state"]["chats"].as_array().expect("chats");
+    assert_eq!(chats.len(), 1);
+    assert_eq!(
+        chats[0]["running"], true,
+        "a running chat is reported so the host keeps Farmhand live"
+    );
+    assert_eq!(chats[0]["profileId"], "personal");
+    assert_eq!(chats[0]["root"], root);
+    let keys: Vec<&String> = chats[0].as_object().expect("object").keys().collect();
+    assert_eq!(keys.len(), 4, "only ids, folder and flag: {keys:?}");
+}
+
+#[tokio::test]
+async fn fr_27_restore_state_attaches_idle_chats_and_the_first_message_resumes_them() {
+    let mut host = ready_recording("simple-reply", &[]).await;
+    let sid = "11111111-2222-4333-8444-555555555555";
+    let root = std::env::temp_dir().display().to_string();
+    host.request(
+        "lifecycle.restoreState",
+        json!({"state": {"version": 1, "chats": [
+            {"sessionId": sid, "root": root, "profileId": "personal", "running": true},
+            {"sessionId": "--bad", "root": root},
+            {"root": root},
+            "junk"
+        ]}}),
+    )
+    .await
+    .outcome
+    .expect("restore never fails");
+    // Nothing runs after a restore (idle chats hold no process, FH-5).
+    assert!(record_of(&host).is_empty());
+    let saved = host
+        .request("lifecycle.saveState", json!({}))
+        .await
+        .outcome
+        .expect("save");
+    assert_eq!(
+        saved["state"]["chats"].as_array().map(Vec::len),
+        Some(1),
+        "only the good entry came back"
+    );
+    assert_eq!(saved["state"]["chats"][0]["running"], false);
+    host.request(
+        "farmhand.chat.send",
+        json!({"sessionId": sid, "root": root, "message": {"text": "hi"}}),
+    )
+    .await
+    .outcome
+    .expect("send");
+    host.until(is_state("idle")).await;
+    assert!(
+        record_of(&host)
+            .iter()
+            .any(|l| l.contains(&format!("--resume {sid}")))
+    );
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+#[tokio::test]
+async fn fr_27_a_state_of_another_version_or_shape_restores_nothing_and_does_not_fail() {
+    let mut host = ready("simple-reply", &[]).await;
+    for state in [
+        json!({"version": 99, "chats": [{"sessionId": "a", "root": "/r"}]}),
+        json!(null),
+        json!("x"),
+        json!({"version": 1}),
+    ] {
+        host.request("lifecycle.restoreState", json!({"state": state}))
+            .await
+            .outcome
+            .expect("ok");
+    }
+    let saved = host
+        .request("lifecycle.saveState", json!({}))
+        .await
+        .outcome
+        .expect("save");
+    assert_eq!(saved["state"]["chats"], json!([]));
+}
