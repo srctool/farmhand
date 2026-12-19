@@ -10,6 +10,11 @@ confidence-threshold = 0.9
 # The list is the policy, not an inventory: a licence nobody uses yet is fine.
 unused-allowed-license = "allow"
 
+# Unicode-3.0 covers the Unicode data tables in `unicode-ident`, which every proc-macro needs (here
+# through the Croft SDK's `tokio` macros). It is a permissive, notice-only licence; the exception is
+# for this crate only, as in Bloom. Ledger Ruling, 2026-12-19.
+exceptions = [{ crate = "unicode-ident", allow = ["Unicode-3.0"] }]
+
 [licenses.private]
 ignore = true
 
@@ -21,5 +26,5 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# Croft publishes plugin API v0 by git tag, not on crates.io, until 1.0. Nothing depends on it
-# yet (M1 does); add `allow-git = ["https://github.com/srctool/croft"]` with that dependency.
+# Croft publishes plugin API v0 by git tag, not on crates.io, until 1.0.
+allow-git = ["https://github.com/srctool/croft"]

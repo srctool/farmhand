@@ -314,6 +314,19 @@ impl ChatManager {
             .count()
     }
 
+    /// The one chat with a process, when exactly one has.
+    pub fn sole_active(&self) -> Option<ChatId> {
+        let chats = lock(&self.chats);
+        let mut active = chats
+            .iter()
+            .filter(|(_, c)| c.process.is_some())
+            .map(|(id, _)| id.clone());
+        match (active.next(), active.next()) {
+            (Some(one), None) => Some(one),
+            _ => None,
+        }
+    }
+
     /// Kills every process (shutdown).
     pub fn shutdown(&self) {
         for chat in lock(&self.chats).values() {

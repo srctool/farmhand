@@ -1,11 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 // Copyright (C) 2026 Farmhand contributors
 
-//! Farmhand's sidecar. M0 ships only a stub; the JSON-RPC loop arrives with M1.
+//! Runs Farmhand's sidecar on stdin and stdout and exits with the plugin API's exit code.
 
-use std::process::ExitCode;
+use farmhand_sidecar::app::{App, Config, sprout};
 
-fn main() -> ExitCode {
-    eprintln!("{}: not implemented before M1", farmhand_sidecar::NAME);
-    ExitCode::FAILURE
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let config = Config {
+        lookup: farmhand_core::claude::Lookup::from_env(None),
+        ..Config::default()
+    };
+    match sprout(App::new(config)).run_stdio().await {
+        Ok(exit) => std::process::exit(exit.code()),
+        Err(error) => {
+            // stdout carries the protocol: log to stderr.
+            eprintln!("farmhand-sidecar: {error}");
+            std::process::exit(2);
+        }
+    }
 }
