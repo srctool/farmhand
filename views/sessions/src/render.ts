@@ -4,7 +4,8 @@
 /** F2 as an HTML string: one function of the state, so every state is testable (04 - UI Specification › States). */
 
 import type { State } from "./controller.js";
-import { escapeHtml, filterByTitle, groupByDay } from "./model.js";
+import { escapeHtml, filterByTitle } from "./model.js";
+import { groupFamilies, type Row } from "./tree.js";
 
 const STATE_LABEL = { running: "Running", waiting: "Waiting for you", idle: "" } as const;
 
@@ -31,19 +32,18 @@ function body(state: State, now: number, profileName: string): string {
   const shown = filterByTitle(state.sessions, state.query);
   if (shown.length === 0)
     return `<div class="empty"><p>No chats match “${escapeHtml(state.query)}”.</p></div>`;
-  return groupByDay(shown, now)
-    .map(
-      (g) =>
-        `<section><h3>${escapeHtml(g.label)}</h3>${g.sessions
-          .map((s) => {
-            const label = STATE_LABEL[s.state];
-            return `<div class="row" role="button" tabindex="0" data-id="${escapeHtml(s.id)}" data-state="${s.state}">${
-              s.pinned ? '<span class="pin" aria-label="Pinned">📌</span>' : ""
-            }<span class="title">${escapeHtml(s.title)}</span>${
-              label ? `<span class="chip">${label}</span>` : ""
-            }</div>`;
-          })
-          .join("")}</section>`,
-    )
+  return groupFamilies(state.sessions, state.query, state.collapsed, now)
+    .map((g) => `<section><h3>${escapeHtml(g.label)}</h3>${g.rows.map(row).join("")}</section>`)
     .join("");
+}
+
+function row({ session: s, depth, descendants, collapsed }: Row): string {
+  const label = STATE_LABEL[s.state];
+  const fold =
+    descendants > 0
+      ? `<button class="fold" data-action="toggle-children" data-id="${escapeHtml(s.id)}" aria-expanded="${!collapsed}" aria-label="${collapsed ? "Show" : "Hide"} child chats">${collapsed ? "▸" : "▾"} ${descendants}</button>`
+      : "";
+  return `<div class="row${depth > 0 ? " child" : ""}" role="button" tabindex="0" data-id="${escapeHtml(s.id)}" data-depth="${depth}" data-state="${s.state}" style="padding-left:${depth * 16}px">${
+    s.pinned ? '<span class="pin" aria-label="Pinned">📌</span>' : ""
+  }<span class="title">${escapeHtml(s.title)}</span>${label ? `<span class="chip">${label}</span>` : ""}${fold}</div>`;
 }

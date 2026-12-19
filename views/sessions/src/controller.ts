@@ -20,6 +20,8 @@ export interface State {
   current: string;
   sessions: SessionSummary[];
   query: string;
+  /** Parents whose children are folded away. */
+  collapsed: ReadonlySet<string>;
   /** Why the last load failed, for the "Couldn't read chats for <profile>." row. */
   error: string | null;
 }
@@ -38,6 +40,7 @@ export class SessionsController {
     current: "",
     sessions: [],
     query: "",
+    collapsed: new Set(),
     error: null,
   };
   private listeners = new Set<(s: State) => void>();
@@ -86,6 +89,12 @@ export class SessionsController {
       if (generation !== this.generation) return;
       this.set({ status: "error", error: e instanceof Error ? e.message : String(e) });
     }
+  }
+
+  toggleChildren(id: string): void {
+    const next = new Set(this.state.collapsed);
+    if (!next.delete(id)) next.add(id);
+    this.set({ collapsed: next });
   }
 
   setQuery(query: string): void {
