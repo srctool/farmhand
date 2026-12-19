@@ -1,0 +1,425 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (C) 2026 Farmhand contributors
+
+//! The sidecar over a JSON-RPC pipe, played by a fake host (FR-6, FR-13, Protocol › Chats).
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use croft_protocol::codec::MessageCodec;
+use croft_protocol::handshake::{self, IdRef, InitializeParams, SproutInfo};
+use croft_protocol::{Id, Message, Request, Response};
+use farmhand_core::claude::Lookup;
+use farmhand_sidecar::app::{App, Config, sprout};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::io::{DuplexStream, ReadHalf, WriteHalf, duplex, split};
+use tokio_util::codec::{FramedRead, FramedWrite};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/streams")
+}
+
+fn fake_claude() -> PathBuf {
+    static BUILD: std::sync::Once = std::sync::Once::new();
+    BUILD.call_once(|| {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let status = std::process::Command::new(cargo)
+            .args(["build", "-p", "fake-claude"])
+            .status()
+            .expect("cargo build");
+        assert!(status.success());
+    });
+    // Locate the binary from the workspace root, not from the test executable's
+    // path, so it resolves the same way on every runner (honouring CARGO_TARGET_DIR).
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+    let exe = target.join("debug").join(if cfg!(windows) {
+        "fake-claude.exe"
+    } else {
+        "fake-claude"
+    });
+    assert!(exe.is_file(), "fake-claude not found at {}", exe.display());
+    exe
+}
+
+struct Host {
+    input: FramedRead<ReadHalf<DuplexStream>, MessageCodec>,
+    output: FramedWrite<WriteHalf<DuplexStream>, MessageCodec>,
+    next_id: i64,
+    /// Every `events.publish` the sidecar made: (topic, payload).
+    published: Vec<(String, Value)>,
+    responses: Vec<Response>,
+    storage: PathBuf,
+}
+
+impl Host {
+    async fn send(&mut self, m: impl Into<Message>) {
+        self.output.send(m.into()).await.expect("send");
+    }
+
+    /// Reads one message; answers the sidecar's own requests (`events.publish`, `storage.path`).
+    async fn step(&mut self) {
+        let next = tokio::time::timeout(WAIT, self.input.next())
+            .await
+            .expect("sidecar answers in time");
+        match next.expect("open").expect("framing").expect("message") {
+            Message::Request(r) => {
+                let params = r.params.clone().unwrap_or(Value::Null);
+                let result = match r.method.as_str() {
+                    "events.publish" => {
+                        self.published.push((
+                            params["topic"].as_str().unwrap_or("").to_owned(),
+                            params["payload"].clone(),
+                        ));
+                        Value::Null
+                    }
+                    "storage.path" => json!({"path": self.storage.display().to_string()}),
+                    _ => Value::Null,
+                };
+                self.send(r.ok(result)).await;
+            }
+            Message::Response(r) => self.responses.push(r),
+            Message::Notification(_) => {}
+        }
+    }
+
+    async fn start_request(&mut self, method: &str, params: Value) -> Id {
+        self.next_id += 1;
+        let id = Id::Number(self.next_id);
+        self.send(Request::new(self.next_id, method, Some(params)))
+            .await;
+        id
+    }
+
+    async fn response(&mut self, id: &Id) -> Response {
+        loop {
+            if let Some(i) = self
+                .responses
+                .iter()
+                .position(|r| r.id.as_ref() == Some(id))
+            {
+                return self.responses.remove(i);
+            }
+            self.step().await;
+        }
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Response {
+        let id = self.start_request(method, params).await;
+        self.response(&id).await
+    }
+
+    /// Steps until a published event matches.
+    async fn until(&mut self, pred: impl Fn(&str, &Value) -> bool) -> Value {
+        loop {
+            if let Some((_, v)) = self.published.iter().find(|(t, v)| pred(t, v)) {
+                return v.clone();
+            }
+            self.step().await;
+        }
+    }
+}
+
+fn start(config: Config) -> Host {
+    let (host_io, sidecar_io) = duplex(256 * 1024);
+    let (read, write) = split(sidecar_io);
+    tokio::spawn(sprout(App::new(config)).serve(read, write));
+    let (read, write) = split(host_io);
+    Host {
+        input: FramedRead::new(read, MessageCodec::default()),
+        output: FramedWrite::new(write, MessageCodec::default()),
+        next_id: 0,
+        published: Vec::new(),
+        responses: Vec::new(),
+        storage: std::env::temp_dir().join(format!(
+            "farmhand-rpc-test-{}-{}",
+            std::process::id(),
+            rand_id()
+        )),
+    }
+}
+
+fn rand_id() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
+}
+
+fn config(stream: &str, extra: &[(&str, &str)], storage: &Path) -> Config {
+    let mut env = vec![(
+        "FARMHAND_FAKE_FIXTURE".to_owned(),
+        fixtures()
+            .join(format!("{stream}.jsonl"))
+            .display()
+            .to_string(),
+    )];
+    env.extend(
+        extra
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+    );
+    Config {
+        lookup: Lookup {
+            setting: Some(fake_claude()),
+            env_override: None,
+            path_var: None,
+        },
+        storage: Some(storage.to_owned()),
+        croft: Some(PathBuf::from("/opt/croft")),
+        extra_env: env,
+    }
+}
+
+async fn ready(stream: &str, extra: &[(&str, &str)]) -> Host {
+    let storage = std::env::temp_dir().join(format!(
+        "farmhand-rpc-storage-{}-{}",
+        std::process::id(),
+        rand_id()
+    ));
+    let mut host = start(config(stream, extra, &storage));
+    host.storage = storage;
+    let params = InitializeParams {
+        api_version: croft_protocol::api_version(),
+        sprout: SproutInfo {
+            id: "srctool.farmhand".into(),
+            version: "0.0.0".into(),
+        },
+        field: IdRef {
+            id: "software".into(),
+        },
+        device: IdRef { id: "local".into() },
+        locale: "en".into(),
+        theme: json!({}),
+    };
+    host.request("initialize", serde_json::to_value(params).expect("json"))
+        .await;
+    host.send(handshake::initialized()).await;
+    host
+}
+
+fn start_params(root: &Path) -> Value {
+    json!({"root": root.display().to_string(), "profileId": "personal", "message": {"text": "hello", "attachments": [], "mentions": []}})
+}
+
+fn is_state(state: &'static str) -> impl Fn(&str, &Value) -> bool {
+    move |t, v| t == "farmhand.chat.state" && v["state"] == state
+}
+
+#[tokio::test]
+async fn fr_3_starting_a_chat_publishes_its_events_and_states_to_the_host() {
+    let mut host = ready("simple-reply", &[]).await;
+    let r = host
+        .request("farmhand.chat.start", start_params(&std::env::temp_dir()))
+        .await;
+    let result = r.outcome.expect("start works");
+    assert!(result["chatId"].as_str().is_some() && result["sessionId"].as_str().is_some());
+    host.until(is_state("idle")).await;
+    let kinds: Vec<&str> = host
+        .published
+        .iter()
+        .filter(|(t, _)| t == "farmhand.chat.event")
+        .filter_map(|(_, v)| v["event"]["kind"].as_str())
+        .collect();
+    assert_eq!(kinds.first(), Some(&"user"));
+    assert!(kinds.contains(&"text"), "{kinds:?}");
+    let states: Vec<&str> = host
+        .published
+        .iter()
+        .filter(|(t, _)| t == "farmhand.chat.state")
+        .filter_map(|(_, v)| v["state"].as_str())
+        .collect();
+    assert_eq!(states, ["starting", "running", "idle"]);
+}
+
+#[tokio::test]
+async fn fr_13_the_chat_gets_a_croft_mcp_config_for_its_field_and_the_permission_tool() {
+    let mut host = ready("simple-reply", &[]).await;
+    host.request("farmhand.chat.start", start_params(&std::env::temp_dir()))
+        .await
+        .outcome
+        .expect("start");
+    host.until(is_state("idle")).await;
+    let dir = host.storage.join("mcp");
+    let file = std::fs::read_dir(&dir)
+        .expect("mcp folder")
+        .next()
+        .expect("a config")
+        .unwrap()
+        .path();
+    let config: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    assert_eq!(config["mcpServers"]["croft"]["command"], "/opt/croft");
+    assert_eq!(
+        config["mcpServers"]["croft"]["args"],
+        json!(["mcp", "--field", "software"])
+    );
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+#[tokio::test]
+async fn fr_6_a_permission_call_waits_for_the_users_answer_then_returns_allow() {
+    let mut host = ready(
+        "permission-ask",
+        &[
+            ("FARMHAND_FAKE_HOLD", "1"),
+            ("FARMHAND_FAKE_INTERRUPT_OK", "1"),
+        ],
+    )
+    .await;
+    host.request("farmhand.chat.start", start_params(&std::env::temp_dir()))
+        .await
+        .outcome
+        .expect("start");
+    let chat = host
+        .published
+        .iter()
+        .find(|(t, _)| t == "farmhand.chat.state")
+        .map(|(_, v)| v["chatId"].clone());
+    let _ = chat;
+    // Claude Code asks for the tool call it just made.
+    let call = host
+        .start_request("mcp.call", json!({"tool": "farmhand_permission", "input": {"tool_name": "Bash", "input": {"command": "touch x"}, "tool_use_id": "toolu_touch"}}))
+        .await;
+    let event = host
+        .until(|t, v| t == "farmhand.chat.event" && v["event"]["kind"] == "permission")
+        .await;
+    assert_eq!(event["event"]["tool"], "Bash");
+    let request_id = event["event"]["requestId"].as_str().unwrap().to_owned();
+    host.until(is_state("waiting")).await;
+    let answered = host
+        .request(
+            "farmhand.chat.permission",
+            json!({"chatId": event["chatId"], "requestId": request_id, "answer": "allowOnce"}),
+        )
+        .await;
+    assert_eq!(answered.outcome.unwrap(), json!({"applied": true}));
+    let out = host
+        .response(&call)
+        .await
+        .outcome
+        .expect("mcp.call answered");
+    let decision: Value = serde_json::from_str(out["output"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        decision,
+        json!({"behavior": "allow", "updatedInput": {"command": "touch x"}})
+    );
+}
+
+#[tokio::test]
+async fn fr_6_deny_reaches_claude_and_stop_denies_what_is_waiting() {
+    let mut host = ready(
+        "permission-ask",
+        &[
+            ("FARMHAND_FAKE_HOLD", "1"),
+            ("FARMHAND_FAKE_INTERRUPT_OK", "1"),
+        ],
+    )
+    .await;
+    host.request("farmhand.chat.start", start_params(&std::env::temp_dir()))
+        .await
+        .outcome
+        .expect("start");
+    let call = host
+        .start_request("mcp.call", json!({"tool": "farmhand_permission", "input": {"tool_name": "Bash", "input": {"command": "rm x"}, "tool_use_id": "toolu_touch"}}))
+        .await;
+    let event = host
+        .until(|t, v| t == "farmhand.chat.event" && v["event"]["kind"] == "permission")
+        .await;
+    let chat = event["chatId"].clone();
+    host.request("farmhand.chat.stop", json!({"chatId": chat}))
+        .await
+        .outcome
+        .expect("stop");
+    let out = host.response(&call).await.outcome.expect("answered");
+    let decision: Value = serde_json::from_str(out["output"].as_str().unwrap()).unwrap();
+    assert_eq!(decision["behavior"], "deny");
+}
+
+#[tokio::test]
+async fn fr_6_a_call_with_an_unknown_tool_use_id_uses_the_only_running_chat() {
+    let mut host = ready("simple-reply", &[("FARMHAND_FAKE_HOLD", "1")]).await;
+    host.request("farmhand.chat.start", start_params(&std::env::temp_dir()))
+        .await
+        .outcome
+        .expect("start");
+    host.until(is_state("running")).await;
+    let call = host
+        .start_request("mcp.call", json!({"tool": "farmhand_permission", "input": {"tool_name": "Bash", "input": {"command": "ls"}, "tool_use_id": "toolu_unknown"}}))
+        .await;
+    let event = host
+        .until(|t, v| t == "farmhand.chat.event" && v["event"]["kind"] == "permission")
+        .await;
+    host.request(
+        "farmhand.chat.permission",
+        json!({"requestId": event["event"]["requestId"], "answer": "deny"}),
+    )
+    .await;
+    let out = host.response(&call).await.outcome.expect("answered");
+    assert!(out["output"].as_str().unwrap().contains("deny"));
+    host.request("farmhand.chat.stop", json!({"chatId": event["chatId"]}))
+        .await;
+}
+
+#[tokio::test]
+async fn fr_6_a_call_that_cannot_be_matched_to_a_chat_is_denied_not_guessed() {
+    let mut host = ready("simple-reply", &[]).await;
+    let r = host
+        .request("mcp.call", json!({"tool": "farmhand_permission", "input": {"tool_name": "Bash", "input": {"command": "ls"}, "tool_use_id": "toolu_nobody"}}))
+        .await;
+    let out = r.outcome.expect("answered");
+    let decision: Value = serde_json::from_str(out["output"].as_str().unwrap()).unwrap();
+    assert_eq!(decision["behavior"], "deny");
+    assert!(decision["message"].as_str().unwrap().contains("which chat"));
+}
+
+#[tokio::test]
+async fn protocol_errors_carry_farmhand_codes() {
+    let mut host = ready("simple-reply", &[]).await;
+    let r = host
+        .request("mcp.call", json!({"tool": "other", "input": {}}))
+        .await;
+    assert!(r.outcome.is_err());
+    let r = host
+        .request(
+            "farmhand.chat.send",
+            json!({"chatId": "nope", "message": {"text": "x"}}),
+        )
+        .await;
+    let e = r.outcome.unwrap_err();
+    assert_eq!(
+        e.error_data().and_then(|d| d.code).as_deref(),
+        Some("farmhand-chat-find-notFound")
+    );
+    let r = host
+        .request("farmhand.chat.start", json!({"profileId": "p"}))
+        .await;
+    assert!(r.outcome.is_err(), "root is required");
+}
+
+#[tokio::test]
+async fn fr_1_check_reports_the_claude_it_found_or_the_farmhand_error() {
+    let mut host = ready("simple-reply", &[]).await;
+    let ok = host
+        .request("farmhand.check", json!({}))
+        .await
+        .outcome
+        .expect("fake claude is fine");
+    assert_eq!(ok["supported"], true);
+    let mut missing = start(Config {
+        lookup: Lookup {
+            setting: Some(PathBuf::from("/definitely/not/claude")),
+            env_override: None,
+            path_var: None,
+        },
+        ..Config::default()
+    });
+    missing
+        .request("farmhand.check", json!({}))
+        .await
+        .outcome
+        .expect_err("missing claude");
+}
