@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (C) 2026 Farmhand contributors
+
+/** F1 and its banners as HTML strings: a pure function of the state, so each state is testable. */
+
+import type { RunState } from "@srctool/farmhand-protocol";
+import { ErrorCodes } from "@srctool/farmhand-protocol";
+import { escapeHtml, renderMarkdown } from "./markdown.js";
+import type { Entry, Transcript } from "./transcript.js";
+
+/** Why the chat cannot run, from the Protocol's error codes. */
+export type Blocker =
+  | { code: typeof ErrorCodes.claudeNotFound }
+  | { code: typeof ErrorCodes.claudeTooOld; found?: string }
+  | { code: typeof ErrorCodes.signedOut; profile: string; command: string }
+  | { code: typeof ErrorCodes.profileFolderMissing; folder: string };
+
+export interface ViewState {
+  title: string;
+  run: RunState | "none";
+  transcript: Transcript;
+  blocker: Blocker | null;
+  /** Set when the process ended without finishing a turn. */
+  exited: { stderrTail: string[] } | null;
+  loading: boolean;
+  /** Tool rows the user expanded. */
+  expanded: ReadonlySet<string>;
+  /** Tool results shown in full. */
+  showAll: ReadonlySet<string>;
+  draft: string;
+}
+
+export const OUTPUT_LIMIT = 2000;
+
+const RUN_LABEL: Record<RunState | "none", string> = {
+  none: "",
+  starting: "Starting",
+  running: "Running",
+  waiting: "Waiting for you",
+  idle: "",
+  exited: "Stopped",
+};
+
+export function render(s: ViewState): string {
+  const banner = blocker(s.blocker);
+  return `<header><h2 data-action="rename" title="Double-click to rename">${escapeHtml(s.title)}</h2>${
+    RUN_LABEL[s.run] ? `<span class="chip">${RUN_LABEL[s.run]}</span>` : ""
+  }<button data-action="menu" aria-haspopup="menu" aria-label="More">⋯</button></header>${banner}<div class="messages" aria-live="polite">${
+    s.loading ? skeleton() : s.transcript.entries.map((e) => entry(e, s)).join("")
+  }</div>${s.exited ? exited(s.exited.stderrTail) : ""}${promptBox(s, banner !== "")}`;
+}
+
+function skeleton(): string {
+  return `<div class="skeleton" aria-busy="true">${'<div class="skeleton-row"></div>'.repeat(3)}</div>`;
+}
+
+/** F8 and F9: the two ways the chat cannot start. */
+function blocker(b: Blocker | null): string {
+  if (!b) return "";
+  switch (b.code) {
+    case ErrorCodes.claudeNotFound:
+    case ErrorCodes.claudeTooOld:
+      return `<div class="blocker" role="alert"><p>Farmhand needs Claude Code 2.x or newer. Install it, then press Check again.</p><a data-action="install-docs">Install Claude Code</a> <button data-action="check-again">Check again</button></div>`;
+    case ErrorCodes.signedOut:
+      return `<div class="blocker" role="alert"><p>${escapeHtml(b.profile)} isn't signed in. Run \`claude\` in a terminal with this profile to sign in.</p><button data-action="copy-command" data-command="${escapeHtml(b.command)}">Copy command</button> <button data-action="check-again">Check again</button></div>`;
+    case ErrorCodes.profileFolderMissing:
+      return `<div class="blocker" role="alert"><p>The folder ${escapeHtml(b.folder)} doesn't exist.</p><button data-action="check-again">Check again</button></div>`;
+  }
+}
+
+function exited(tail: string[]): string {
+  const lines = tail.length ? `<pre class="stderr">${escapeHtml(tail.join("\n"))}</pre>` : "";
+  return `<div class="banner" role="alert"><p>Claude Code stopped before it finished.</p>${lines}<button data-action="show-output">Show output</button> <button data-action="resume">Resume</button></div>`;
+}
+
+function entry(e: Entry, s: ViewState): string {
+  switch (e.type) {
+    case "user":
+      return `<div class="msg user"><div class="bubble">${escapeHtml(e.text).replaceAll("\n", "<br>")}</div>${e.attachments
+        .map(
+          (a) => `<span class="chip attachment" data-kind="${a.kind}">${escapeHtml(a.path)}</span>`,
+        )
+        .join("")}</div>`;
+    case "assistant":
+      return `<div class="msg assistant">${renderMarkdown(e.text, e.streaming)}</div>`;
+    case "tool":
+      return tool(e, s);
+    case "checklist":
+      return `<ul class="checklist" data-kind="${e.kind}">${e.items
+        .map(
+          (i) =>
+            `<li class="${i.done ? "done" : ""}">${i.done ? "<s>" : ""}${escapeHtml(i.text)}${i.done ? "</s>" : ""}</li>`,
+        )
+        .join("")}</ul>`;
+    case "permission":
+      return e.answered
+        ? `<div class="permission answered">${escapeHtml(e.tool)}: answered</div>`
+        : permission(e);
+    case "unsupported":
+      return `<div class="unsupported" title="${escapeHtml(e.raw.slice(0, 500))}">Unsupported message</div>`;
+  }
+}
+
+function tool(e: Entry & { type: "tool" }, s: ViewState): string {
+  const open = s.expanded.has(e.id);
+  const status = e.result === null ? "running" : e.result.ok ? "ok" : "failed";
+  const row = `<div class="tool-row" role="button" tabindex="0" data-action="toggle-tool" data-id="${escapeHtml(e.id)}" data-status="${status}" aria-expanded="${open}">${
+    open ? "▾" : "▸"
+  } <strong>${escapeHtml(e.name)}</strong> <span class="input">${escapeHtml(e.summary)}</span> <span class="result">${escapeHtml(e.result?.summary ?? "")}</span>${
+    e.name === "tend_run"
+      ? `<button data-action="open-tend" data-id="${escapeHtml(e.id)}">Open in Tend</button>`
+      : ""
+  }</div>`;
+  if (!open) return row;
+  const out = e.result?.output ?? "";
+  const full = s.showAll.has(e.id) || out.length <= OUTPUT_LIMIT;
+  return `${row}<div class="tool-body"><pre class="input">${escapeHtml(JSON.stringify(e.input, null, 2) ?? "")}</pre><pre class="output">${escapeHtml(
+    full ? out : out.slice(0, OUTPUT_LIMIT),
+  )}</pre>${full ? "" : `<button data-action="show-all" data-id="${escapeHtml(e.id)}">Show all</button>`}</div>`;
+}
+
+function permission(e: Entry & { type: "permission" }): string {
+  return `<div class="permission" role="alertdialog" aria-label="Permission request" data-request="${escapeHtml(e.requestId)}"><p><strong>${escapeHtml(e.tool)}</strong> <code>${escapeHtml(e.summary)}</code></p><button class="primary" data-action="allow-once">Allow once</button> <button data-action="allow-chat">Allow for this chat</button> <button data-action="deny">Deny</button></div>`;
+}
+
+function promptBox(s: ViewState, blocked: boolean): string {
+  const running = s.run === "running" || s.run === "starting" || s.run === "waiting";
+  return `<footer><textarea aria-label="Message" rows="2" ${blocked ? "disabled" : ""}>${escapeHtml(s.draft)}</textarea>${
+    running
+      ? '<button data-action="stop" aria-label="Stop">Stop</button>'
+      : `<button data-action="send" class="primary" ${blocked || !s.draft.trim() ? "disabled" : ""}>Send</button>`
+  }</footer>`;
+}

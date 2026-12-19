@@ -20,7 +20,11 @@ importers:
 
   protocol: {}
 
-  views/chat: {}
+  views/chat:
+    dependencies:
+      '@srctool/farmhand-protocol':
+        specifier: workspace:*
+        version: link:../../protocol
 
   views/session-panel: {}
 

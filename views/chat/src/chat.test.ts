@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (C) 2026 Farmhand contributors
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { type ChatEvent, type ChatHost, ErrorCodes } from "@srctool/farmhand-protocol";
+import { ChatController } from "./controller.js";
+import { renderMarkdown } from "./markdown.js";
+import { buildMessage, insertMention, keyAction, mentionQuery, resumeCommand } from "./prompt.js";
+import { render } from "./render.js";
+import { pendingPermission, replay } from "./transcript.js";
+
+const OPTS = {
+  root: "/p",
+  profileId: "personal",
+  profileName: "Work",
+  signInCommand: "CLAUDE_CONFIG_DIR=/w claude",
+};
+
+function fakeHost(fail: Record<string, unknown> = {}) {
+  const calls: Array<[string, unknown]> = [];
+  const host: ChatHost = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      calls.push([method, params]);
+      if (method in fail) throw fail[method];
+      if (method === "farmhand.chat.start") return { chatId: "chat-1", sessionId: "s1" } as T;
+      return {} as T;
+    },
+  };
+  return { host, calls };
+}
+const text = (id: string, markdown: string): ChatEvent => ({
+  kind: "text",
+  messageId: id,
+  markdown,
+});
+const delta = (id: string, t: string): ChatEvent => ({ kind: "textDelta", messageId: id, text: t });
+
+// US-1: start a chat and see Claude's reply stream in.
+test("US-1 a reply streams in delta by delta, with a caret, then settles on the full text", () => {
+  const start = replay([
+    { kind: "user", text: "ping", attachments: [] },
+    delta("m1", "po"),
+    delta("m1", "ng"),
+  ]);
+  const html = render({ ...base(), transcript: start });
+  assert.match(html, /class="bubble">ping/);
+  assert.match(html, /pong[\s\S]*class="caret"/);
+  const done = replay([...events(start), text("m1", "pong")]);
+  assert.doesNotMatch(render({ ...base(), transcript: done }), /class="caret"/);
+  assert.equal(
+    done.entries.filter((e) => e.type === "assistant").length,
+    1,
+    "the final text replaces the deltas",
+  );
+});
+
+function events(t: ReturnType<typeof replay>): ChatEvent[] {
+  return t.entries.flatMap((e): ChatEvent[] =>
+    e.type === "user"
+      ? [{ kind: "user", text: e.text, attachments: e.attachments }]
+      : e.type === "assistant"
+        ? [delta(e.messageId, e.text)]
+        : [],
+  );
+}
+
+function base() {
+  return {
+    title: "Chat",
+    run: "idle" as const,
+    transcript: replay([]),
+    blocker: null,
+    exited: null,
+    loading: false,
+    expanded: new Set<string>(),
+    showAll: new Set<string>(),
+    draft: "",
+  };
+}
+
+// US-2: each tool call is a short row I can open.
+test("US-2 a tool call is one collapsed row that opens to its input and result", () => {
+  const t = replay([
+    { kind: "toolUse", id: "t1", name: "Bash", input: { command: "ls" }, summary: "ls" },
+    { kind: "toolResult", id: "t1", ok: true, summary: "3 files", output: "a\nb\nc" },
+  ]);
+  const closed = render({ ...base(), transcript: t });
+  assert.match(
+    closed,
+    /▸ <strong>Bash<\/strong> <span class="input">ls<\/span> <span class="result">3 files/,
+  );
+  assert.doesNotMatch(closed, /tool-body/);
+  const open = render({ ...base(), transcript: t, expanded: new Set(["t1"]) });
+  assert.match(open, /▾[\s\S]*tool-body[\s\S]*&quot;command&quot;: &quot;ls&quot;[\s\S]*a\nb\nc/);
+});
+
+test("US-2 long output is cut with Show all, and Show all reveals it", () => {
+  const long = "x".repeat(5000);
+  const t = replay([
+    { kind: "toolUse", id: "t1", name: "Bash", input: {}, summary: "big" },
+    { kind: "toolResult", id: "t1", ok: true, summary: "", output: long },
+  ]);
+  const cut = render({ ...base(), transcript: t, expanded: new Set(["t1"]) });
+  assert.match(cut, /Show all/);
+  assert.ok(cut.length < 4000);
+  assert.ok(
+    render({
+      ...base(),
+      transcript: t,
+      expanded: new Set(["t1"]),
+      showAll: new Set(["t1"]),
+    }).includes(long),
+  );
+});
+
+test("FR-4 a tool still running says so, a failed one is marked", () => {
+  const running = replay([
+    { kind: "toolUse", id: "t1", name: "Bash", input: {}, summary: "sleep" },
+  ]);
+  assert.match(render({ ...base(), transcript: running }), /data-status="running"/);
+  const failed = replay([
+    { kind: "toolUse", id: "t1", name: "Bash", input: {}, summary: "x" },
+    { kind: "toolResult", id: "t1", ok: false, summary: "exit 1", output: "" },
+  ]);
+  assert.match(render({ ...base(), transcript: failed }), /data-status="failed"/);
+});
+
+test("FR-5 plans and tasks are checklists, done items struck through, one living row each", () => {
+  const t = replay([
+    { kind: "tasks", items: [{ text: "one", done: false }] },
+    {
+      kind: "tasks",
+      items: [
+        { text: "one", done: true },
+        { text: "two", done: false },
+      ],
+    },
+  ]);
+  assert.equal(t.entries.length, 1);
+  const html = render({ ...base(), transcript: t });
+  assert.match(html, /<li class="done"><s>one<\/s><\/li><li class="">two<\/li>/);
+});
+
+test("the Tend row offers Open in Tend", () => {
+  const t = replay([
+    { kind: "toolUse", id: "t9", name: "tend_run", input: {}, summary: "pnpm dev" },
+  ]);
+  assert.match(render({ ...base(), transcript: t }), /Open in Tend/);
+});
+
+// US-3 / FR-6: permission card.
+test("FR-6 the permission card shows the tool and command with Allow once as the primary button", () => {
+  const t = replay([
+    { kind: "permission", requestId: "perm-1", tool: "Bash", input: {}, summary: "rm -rf build" },
+  ]);
+  const html = render({ ...base(), transcript: t });
+  assert.match(html, /<strong>Bash<\/strong> <code>rm -rf build<\/code>/);
+  assert.match(
+    html,
+    /class="primary" data-action="allow-once">Allow once[\s\S]*Allow for this chat[\s\S]*Deny/,
+  );
+});
+
+test("FR-6 answering sends the answer for the open request and closes the card", async () => {
+  const { host, calls } = fakeHost();
+  const c = new ChatController({ ...OPTS, host });
+  c.state = { ...c.state, draft: "go" };
+  await c.send();
+  c.onEvent({ kind: "permission", requestId: "perm-7", tool: "Bash", input: {}, summary: "ls" });
+  await c.answer("allowChat");
+  const call = calls.find(([m]) => m === "farmhand.chat.permission");
+  assert.deepEqual(call?.[1], { chatId: "chat-1", requestId: "perm-7", answer: "allowChat" });
+  assert.equal(pendingPermission(c.state.transcript), null);
+  assert.match(render(c.state), /Bash: answered/);
+  const before = calls.length;
+  await c.answer("deny");
+  assert.equal(calls.length, before, "nothing is open any more");
+});
+
+// FR-12: prompt box.
+test("FR-12 Enter sends, Shift+Enter makes a line, composing Enter does neither", () => {
+  assert.equal(keyAction("Enter", false, false), "send");
+  assert.equal(keyAction("Enter", true, false), "newline");
+  assert.equal(keyAction("Enter", false, true), "none");
+  assert.equal(keyAction("a", false, false), "none");
+});
+
+test("FR-12 @ opens a file mention at the caret and picking one replaces it", () => {
+  assert.equal(mentionQuery("look at @src/ma", 15), "src/ma");
+  assert.equal(mentionQuery("mail me@home", 12), null, "an @ inside a word is not a mention");
+  assert.equal(mentionQuery("@", 1), "");
+  assert.deepEqual(insertMention("look at @sr and more", 11, "src/main.rs"), {
+    text: "look at @src/main.rs  and more",
+    caret: 21,
+  });
+});
+
+test("FR-12 only picked paths become mentions, an empty draft sends nothing", () => {
+  const known = new Set(["src/main.rs"]);
+  assert.deepEqual(buildMessage("  fix @src/main.rs and @/etc/passwd ", known), {
+    text: "fix @src/main.rs and @/etc/passwd",
+    attachments: [],
+    mentions: ["src/main.rs"],
+  });
+  assert.equal(buildMessage("   ", known), null);
+});
+
+test("US-1 the first message starts the chat, the next continues it, Send is disabled when empty", async () => {
+  const { host, calls } = fakeHost();
+  const c = new ChatController({ ...OPTS, host });
+  assert.match(render(c.state), /data-action="send" class="primary" disabled/);
+  c.setDraft("hello");
+  await c.send();
+  c.setDraft("more");
+  await c.send();
+  assert.deepEqual(
+    calls.map(([m]) => m),
+    ["farmhand.chat.start", "farmhand.chat.send"],
+  );
+  assert.deepEqual(calls[1]?.[1], {
+    chatId: "chat-1",
+    message: { text: "more", attachments: [], mentions: [] },
+  });
+  assert.equal(c.state.draft, "");
+});
+
+test("FR-7 while running Stop replaces Send and stop calls the sidecar", async () => {
+  const { host, calls } = fakeHost();
+  const c = new ChatController({ ...OPTS, host });
+  c.setDraft("go");
+  await c.send();
+  c.onState({ chatId: "chat-1", state: "running" });
+  assert.match(render(c.state), /data-action="stop"/);
+  assert.doesNotMatch(render(c.state), /data-action="send"/);
+  await c.stop();
+  assert.deepEqual(calls.at(-1), ["farmhand.chat.stop", { chatId: "chat-1" }]);
+});
+
+test("a refused send keeps the user's message in the box", async () => {
+  const { host } = fakeHost({ "farmhand.chat.start": { data: { code: ErrorCodes.signedOut } } });
+  const c = new ChatController({ ...OPTS, host });
+  c.setDraft("do the thing");
+  await c.send();
+  assert.equal(c.state.draft, "do the thing");
+});
+
+// F8, F9, exit banner.
+test("F8 Claude Code missing or too old shows install and Check again, and the box is disabled", () => {
+  for (const code of [ErrorCodes.claudeNotFound, ErrorCodes.claudeTooOld] as const) {
+    const html = render({ ...base(), blocker: { code } });
+    assert.match(
+      html,
+      /Farmhand needs Claude Code 2\.x or newer\. Install it, then press Check again\./,
+    );
+    assert.match(html, /Check again/);
+    assert.match(html, /<textarea[^>]* disabled/);
+  }
+});
+
+test("F9 a signed-out profile shows the profile name, Copy command and Check again", async () => {
+  const { host } = fakeHost({ "farmhand.chat.start": { data: { code: ErrorCodes.signedOut } } });
+  const c = new ChatController({ ...OPTS, host });
+  c.setDraft("hi");
+  await c.send();
+  const html = render(c.state);
+  assert.match(html, /Work isn't signed in\. Run <code>|Work isn't signed in\. Run `claude`/);
+  assert.match(html, /data-command="CLAUDE_CONFIG_DIR=\/w claude"/);
+  assert.match(html, /Check again/);
+});
+
+test("F1 a process that ends mid-turn shows the last stderr lines, Show output and Resume", () => {
+  const { host } = fakeHost();
+  const c = new ChatController({ ...OPTS, host });
+  c.onState({ chatId: "x", state: "exited", stderrTail: ["boom <b>", "second"] });
+  const html = render(c.state);
+  assert.match(html, /Claude Code stopped before it finished\./);
+  assert.match(html, /boom &lt;b&gt;\nsecond/);
+  assert.match(html, /Show output[\s\S]*Resume/);
+});
+
+test("F1 loading shows the skeleton, and a past session replays into the list", async () => {
+  assert.match(render({ ...base(), loading: true }), /skeleton-row/);
+  const events: ChatEvent[] = [{ kind: "user", text: "old", attachments: [] }, text("m", "answer")];
+  const host: ChatHost = { call: async <T>() => ({ events, total: 2 }) as T };
+  const c = new ChatController({ ...OPTS, host });
+  await c.open({ sessionId: "s9" });
+  assert.equal(c.state.loading, false);
+  assert.match(render(c.state), /old[\s\S]*answer/);
+});
+
+test("US-3 the resume command for the terminal names the profile folder when there is one", () => {
+  assert.equal(resumeCommand("abc-123", null), "claude --resume abc-123");
+  assert.equal(
+    resumeCommand("abc", "/Users/me/.claude-work"),
+    "CLAUDE_CONFIG_DIR=/Users/me/.claude-work claude --resume abc",
+  );
+  assert.equal(
+    resumeCommand("abc", "/Users/my name/.c"),
+    "CLAUDE_CONFIG_DIR='/Users/my name/.c' claude --resume abc",
+  );
+});
+
+test("messages are escaped and Markdown never loads anything", () => {
+  const html = renderMarkdown(
+    "**bold** <img src=x onerror=a> `code` [link](http://evil)\n```ts\nlet a = <b>;\n```",
+  );
+  assert.match(html, /<strong>bold<\/strong>/);
+  assert.ok(!html.includes("<img"));
+  assert.match(html, /<code>code<\/code>/);
+  assert.ok(!html.includes("<a "), "links stay text");
+  assert.match(
+    html,
+    /<pre data-lang="ts"><button data-action="copy-code">Copy<\/button><code>let a = &lt;b&gt;;<\/code><\/pre>/,
+  );
+});
+
+test("a user's message with HTML is shown as text", () => {
+  const html = render({
+    ...base(),
+    transcript: replay([{ kind: "user", text: "<script>x</script>", attachments: [] }]),
+  });
+  assert.ok(!html.includes("<script>"));
+});
