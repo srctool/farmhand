@@ -4,6 +4,7 @@
 //! The sidecar's library half: the chat runner now, RPC wiring and the permission bridge next (M1-5, M1-6).
 
 pub mod chat;
+pub mod permission;
 
 /// The sidecar's name, as the manifest's `[sidecar] command` spells it.
 pub const NAME: &str = "farmhand-sidecar";
