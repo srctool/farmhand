@@ -32,9 +32,18 @@ fn fake_claude() -> PathBuf {
             .expect("cargo build");
         assert!(status.success());
     });
-    let exe = std::env::current_exe().expect("exe");
-    let dir = exe.parent().and_then(Path::parent).expect("target dir");
-    dir.join("fake-claude")
+    // Locate the binary from the workspace root, not from the test executable's
+    // path, so it resolves the same way on every runner (honouring CARGO_TARGET_DIR).
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+    let exe = target.join("debug").join(if cfg!(windows) {
+        "fake-claude.exe"
+    } else {
+        "fake-claude"
+    });
+    assert!(exe.is_file(), "fake-claude not found at {}", exe.display());
+    exe
 }
 
 struct Host {
