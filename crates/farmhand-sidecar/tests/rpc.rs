@@ -172,6 +172,7 @@ fn config(stream: &str, extra: &[(&str, &str)], storage: &Path) -> Config {
         storage: Some(storage.to_owned()),
         croft: Some(PathBuf::from("/opt/croft")),
         extra_env: env,
+        home: Some(storage.join("home")),
     }
 }
 
@@ -608,4 +609,193 @@ async fn fr_27_a_state_of_another_version_or_shape_restores_nothing_and_does_not
         .outcome
         .expect("save");
     assert_eq!(saved["state"]["chats"], json!([]));
+}
+
+/// A fake `~/.claude` under the test's storage folder with the given sessions for `root`.
+fn seed_sessions(host: &Host, root: &str, sessions: &[(&str, &str, &str)]) {
+    let dir = host
+        .storage
+        .join("home/.claude/projects")
+        .join(farmhand_core::store::encode_project_key(root));
+    std::fs::create_dir_all(&dir).expect("project dir");
+    for (id, prompt, time) in sessions {
+        let line = json!({"type": "user", "cwd": root, "timestamp": time,
+            "message": {"role": "user", "content": prompt}});
+        std::fs::write(dir.join(format!("{id}.jsonl")), format!("{line}\n")).expect("session");
+    }
+}
+
+#[tokio::test]
+async fn fr_11_sessions_list_applies_rename_pin_and_search_and_survives_a_restart_of_the_state() {
+    let mut host = ready("simple-reply", &[]).await;
+    seed_sessions(
+        &host,
+        "/work/app",
+        &[
+            ("s1", "fix the login", "2026-12-01T10:00:00Z"),
+            ("s2", "write docs", "2026-12-02T10:00:00Z"),
+        ],
+    );
+    let list = |q: Value| json!({"root": "/work/app", "profileId": null, "query": q});
+    let r = host
+        .request("farmhand.sessions.list", list(json!(null)))
+        .await
+        .outcome
+        .expect("list");
+    let ids: Vec<&str> = r["sessions"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter_map(|s| s["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["s2", "s1"], "newest first");
+    host.request("farmhand.sessions.pin", json!({"id": "s1", "pinned": true}))
+        .await
+        .outcome
+        .expect("pin");
+    host.request(
+        "farmhand.sessions.rename",
+        json!({"id": "s2", "title": "Docs\nwork"}),
+    )
+    .await
+    .outcome
+    .expect("rename");
+    let r = host
+        .request("farmhand.sessions.list", list(json!(null)))
+        .await
+        .outcome
+        .expect("list");
+    assert_eq!(r["sessions"][0]["id"], "s1");
+    assert_eq!(r["sessions"][0]["pinned"], true);
+    assert_eq!(r["sessions"][1]["title"], "Docs work");
+    let r = host
+        .request("farmhand.sessions.list", list(json!("docs")))
+        .await
+        .outcome
+        .expect("search");
+    assert_eq!(r["sessions"].as_array().map(Vec::len), Some(1));
+    // The overrides are on disk in the sprout's storage, never in the Claude folder.
+    assert!(host.storage.join("sessions.json").is_file());
+    assert!(!host.storage.join("home/.claude/sessions.json").exists());
+    let bad = host
+        .request(
+            "farmhand.sessions.rename",
+            json!({"id": "../x", "title": "t"}),
+        )
+        .await;
+    assert!(bad.outcome.is_err());
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+#[tokio::test]
+async fn fr_34_a_chat_started_from_a_session_is_listed_under_it() {
+    let mut host = ready("simple-reply", &[]).await;
+    let root = std::env::temp_dir().display().to_string();
+    let started = host
+        .request(
+            "farmhand.chat.start",
+            json!({"root": root, "parentId": "parent-1", "message": {"text": "go"}}),
+        )
+        .await
+        .outcome
+        .expect("start");
+    let child = started["sessionId"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
+    host.until(is_state("idle")).await;
+    seed_sessions(
+        &host,
+        &root,
+        &[
+            ("parent-1", "the plan", "2026-12-01T10:00:00Z"),
+            (child.as_str(), "child work", "2026-12-01T11:00:00Z"),
+        ],
+    );
+    let r = host
+        .request(
+            "farmhand.sessions.list",
+            json!({"root": root, "profileId": null}),
+        )
+        .await
+        .outcome
+        .expect("list");
+    let row = r["sessions"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|s| s["id"] == child)
+        .expect("child listed");
+    assert_eq!(row["parentId"], "parent-1");
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+#[tokio::test]
+async fn fr_19_profiles_add_switch_update_remove_and_persist_without_touching_the_folder() {
+    let mut host = ready("simple-reply", &[]).await;
+    let work = host.storage.join("work-claude");
+    std::fs::create_dir_all(&work).expect("folder");
+    std::fs::write(work.join("keep.txt"), "x").expect("file");
+    let add = |n: &str, f: Value| json!({"name": n, "icon": "home", "folder": f});
+    host.request("farmhand.profiles.add", add("Personal", json!(null)))
+        .await
+        .outcome
+        .expect("add 1");
+    let w = host
+        .request(
+            "farmhand.profiles.add",
+            add("Work", json!(work.display().to_string())),
+        )
+        .await
+        .outcome
+        .expect("add 2");
+    let wid = w["profile"]["id"].as_str().expect("id").to_owned();
+    assert!(
+        host.request("farmhand.profiles.add", add("Work", json!(null)))
+            .await
+            .outcome
+            .is_err(),
+        "duplicate name"
+    );
+    assert!(
+        host.request("farmhand.profiles.add", add("X", json!("/no/such/folder")))
+            .await
+            .outcome
+            .is_err()
+    );
+    host.request("farmhand.profiles.switch", json!({"id": wid}))
+        .await
+        .outcome
+        .expect("switch");
+    host.request(
+        "farmhand.profiles.update",
+        json!({"id": wid, "name": "Job"}),
+    )
+    .await
+    .outcome
+    .expect("update");
+    let l = host
+        .request("farmhand.profiles.list", json!({}))
+        .await
+        .outcome
+        .expect("list");
+    assert_eq!(l["current"], wid.as_str());
+    assert_eq!(l["profiles"][1]["name"], "Job");
+    assert_eq!(l["profiles"][1]["signedIn"], Value::Null, "not asked yet");
+    assert!(host.storage.join("profiles.json").is_file());
+    host.request("farmhand.profiles.remove", json!({"id": wid}))
+        .await
+        .outcome
+        .expect("remove");
+    assert!(
+        work.join("keep.txt").is_file(),
+        "a profile's folder is never deleted"
+    );
+    let l = host
+        .request("farmhand.profiles.list", json!({}))
+        .await
+        .outcome
+        .expect("list");
+    assert_eq!(l["profiles"].as_array().map(Vec::len), Some(1));
+    let _ = std::fs::remove_dir_all(&host.storage);
 }
