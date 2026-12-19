@@ -5,10 +5,25 @@ use std::fs::OpenOptions;
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
-use fake_claude::{Options, echo, replay};
+use fake_claude::{Options, echo, interrupt_request_id, replay, split_at_result};
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // The same options through the environment, because Farmhand builds the real argv and a test
+    // can only reach the fake through `FARMHAND_CLAUDE` and the environment.
+    for (var, flag, takes_value) in [
+        ("FARMHAND_FAKE_RECORD", "--fake-record", true),
+        ("FARMHAND_FAKE_DELAY_MS", "--fake-delay-ms", true),
+        ("FARMHAND_FAKE_HOLD", "--fake-hold", false),
+        ("FARMHAND_FAKE_INTERRUPT_OK", "--fake-interrupt-ok", false),
+    ] {
+        if let Ok(value) = std::env::var(var) {
+            args.push(flag.to_owned());
+            if takes_value {
+                args.push(value);
+            }
+        }
+    }
     let (opts, claude_args) = Options::parse(&args, std::env::var("FARMHAND_FAKE_FIXTURE").ok());
     match run(&opts, &claude_args) {
         Ok(()) => ExitCode::SUCCESS,
@@ -36,6 +51,18 @@ fn run(opts: &Options, claude_args: &[String]) -> io::Result<()> {
     };
     if let Some(f) = record.as_mut() {
         writeln!(f, "argv {}", claude_args.join(" "))?;
+        let config = std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_else(|_| "UNSET".to_owned());
+        writeln!(f, "env CLAUDE_CONFIG_DIR={config}")?;
+        writeln!(
+            f,
+            "cwd {}",
+            std::env::current_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        )?;
+    }
+    if let Ok(text) = std::env::var("FARMHAND_FAKE_STDERR") {
+        eprintln!("{text}");
     }
     let fixture = match &opts.fixture {
         Some(path) => std::fs::read_to_string(path)?,
@@ -45,14 +72,39 @@ fn run(opts: &Options, claude_args: &[String]) -> io::Result<()> {
             ));
         }
     };
-    // A real `claude -p --input-format stream-json` waits for user lines; record them without blocking the replay.
-    if let Some(mut f) = record {
-        std::thread::spawn(move || {
-            for line in io::stdin().lock().lines().map_while(Result::ok) {
+    // A real `claude -p --input-format stream-json` reads the first user line before it answers,
+    // and keeps reading while it does: one thread records every stdin line and forwards them.
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            if let Some(f) = record.as_mut() {
                 let _ = writeln!(f, "stdin {line}");
             }
-        });
+            let _ = tx.send(line);
+        }
+    });
+    // Wait for the first line (or the end of stdin) so the sender never writes into a closed pipe.
+    let _ = rx.recv_timeout(std::time::Duration::from_secs(5));
+    if !opts.hold {
+        replay(&fixture, &mut out, opts)?;
+        return Ok(());
     }
-    replay(&fixture, &mut out, opts)?;
+    let (head, tail) = split_at_result(&fixture);
+    replay(head, &mut out, opts)?;
+    // Held: wait for an interrupt (when allowed). Ending stdin ends the wait, like `claude` does.
+    while let Ok(line) = rx.recv() {
+        let Some(request_id) = interrupt_request_id(&line) else {
+            continue;
+        };
+        if opts.interrupt_ok {
+            writeln!(
+                out,
+                "{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"success\",\"request_id\":\"{request_id}\",\"response\":{{}}}}}}"
+            )?;
+            out.flush()?;
+            replay(tail, &mut out, opts)?;
+            return Ok(());
+        }
+    }
     Ok(())
 }

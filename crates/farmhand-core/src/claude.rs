@@ -232,6 +232,147 @@ pub fn check(lookup: &Lookup) -> Result<Check, ClaudeError> {
     check_with(lookup, run_version)
 }
 
+/// Which Claude Code session a chat process runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Session {
+    /// A new session with an id Farmhand chose (`--session-id`, M0-2), so the chat and the session
+    /// are linked before the first line arrives.
+    New(String),
+    /// An existing session (`--resume`).
+    Resume(String),
+}
+
+impl Session {
+    pub fn id(&self) -> &str {
+        match self {
+            Session::New(id) | Session::Resume(id) => id,
+        }
+    }
+}
+
+/// Everything that decides how one `claude` chat process is started (Architecture › Running Claude
+/// Code). Building it is pure; [`ChatCommand::command`] turns it into a process to spawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatCommand {
+    pub claude: PathBuf,
+    /// The chat's working folder: the project root, and nothing else unless `add_dirs` says so.
+    pub root: PathBuf,
+    pub session: Session,
+    /// The profile's `CLAUDE_CONFIG_DIR`: `None` removes the variable (the default profile),
+    /// `Some` passes the text exactly (M0-4).
+    pub config_dir: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub permission_mode: Option<String>,
+    /// An MCP config file with Farmhand's servers (M1-6, M1-7), added to the profile's own.
+    pub mcp_config: Option<PathBuf>,
+    /// The MCP tool that answers permission requests, e.g. `mcp__croft__farmhand_permission`.
+    pub permission_tool: Option<String>,
+    pub append_system_prompt: Option<String>,
+    pub add_dirs: Vec<PathBuf>,
+    /// Extra environment variables for the process (tests point the fake `claude` with these).
+    pub env: Vec<(String, String)>,
+}
+
+impl ChatCommand {
+    pub fn new(claude: PathBuf, root: PathBuf, session: Session) -> ChatCommand {
+        ChatCommand {
+            claude,
+            root,
+            session,
+            config_dir: None,
+            model: None,
+            effort: None,
+            permission_mode: None,
+            mcp_config: None,
+            permission_tool: None,
+            append_system_prompt: None,
+            add_dirs: Vec::new(),
+            env: Vec::new(),
+        }
+    }
+
+    /// The arguments after the program name.
+    pub fn args(&self) -> Vec<String> {
+        let mut a: Vec<String> = [
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        match &self.session {
+            Session::New(id) => a.extend(["--session-id".to_owned(), id.clone()]),
+            Session::Resume(id) => a.extend(["--resume".to_owned(), id.clone()]),
+        }
+        let mut opt = |flag: &str, value: &Option<String>| {
+            if let Some(v) = value {
+                a.extend([flag.to_owned(), v.clone()]);
+            }
+        };
+        opt("--model", &self.model);
+        opt("--effort", &self.effort);
+        opt("--permission-mode", &self.permission_mode);
+        opt("--permission-prompt-tool", &self.permission_tool);
+        opt("--append-system-prompt", &self.append_system_prompt);
+        if let Some(p) = &self.mcp_config {
+            a.extend(["--mcp-config".to_owned(), p.to_string_lossy().into_owned()]);
+        }
+        for d in &self.add_dirs {
+            a.extend(["--add-dir".to_owned(), d.to_string_lossy().into_owned()]);
+        }
+        a
+    }
+
+    /// The process to spawn: piped stdin, stdout and stderr, in the project root, with
+    /// `CLAUDE_CONFIG_DIR` set or removed as the profile says. The rest of the environment is
+    /// inherited (`PATH`, `HOME` and proxies are needed).
+    pub fn command(&self) -> Command {
+        let mut cmd = Command::new(&self.claude);
+        cmd.args(self.args()).current_dir(&self.root);
+        match &self.config_dir {
+            Some(dir) => cmd.env("CLAUDE_CONFIG_DIR", dir),
+            None => cmd.env_remove("CLAUDE_CONFIG_DIR"),
+        };
+        cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
+        cmd.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        cmd
+    }
+}
+
+/// A new random session id in UUID v4 form, from the operating system's randomness.
+pub fn new_session_id() -> String {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    let mut bytes = [0u8; 16];
+    for chunk in bytes.chunks_mut(8) {
+        // `RandomState` is seeded by the operating system; each hasher gets fresh keys.
+        let mut h = RandomState::new().build_hasher();
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        chunk.copy_from_slice(&h.finish().to_le_bytes());
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,5 +577,128 @@ mod tests {
                 patch: 0
             }
         );
+    }
+
+    fn cmd() -> ChatCommand {
+        ChatCommand::new(
+            "/bin/claude".into(),
+            "/work/demo".into(),
+            Session::New("sid".into()),
+        )
+    }
+
+    #[test]
+    fn fr_2_a_new_chat_starts_headless_with_stream_json_and_a_chosen_session_id() {
+        let args = cmd().args();
+        assert_eq!(
+            args,
+            [
+                "-p",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--include-partial-messages",
+                "--session-id",
+                "sid"
+            ]
+        );
+    }
+
+    #[test]
+    fn fr_8_resume_uses_resume_with_the_session_id_and_never_session_id() {
+        let c = ChatCommand {
+            session: Session::Resume("abc".into()),
+            ..cmd()
+        };
+        let args = c.args();
+        let at = args.iter().position(|a| a == "--resume").unwrap();
+        assert_eq!(args[at + 1], "abc");
+        assert!(!args.contains(&"--session-id".to_owned()));
+    }
+
+    #[test]
+    fn fr_13_options_map_to_flags_and_unset_ones_add_nothing() {
+        let c = ChatCommand {
+            model: Some("haiku".into()),
+            effort: Some("high".into()),
+            permission_mode: Some("plan".into()),
+            permission_tool: Some("mcp__croft__farmhand_permission".into()),
+            append_system_prompt: Some("Use tend.".into()),
+            mcp_config: Some("/tmp/mcp.json".into()),
+            add_dirs: vec!["/extra".into()],
+            ..cmd()
+        };
+        let joined = c.args().join(" ");
+        for want in [
+            "--model haiku",
+            "--effort high",
+            "--permission-mode plan",
+            "--permission-prompt-tool mcp__croft__farmhand_permission",
+            "--append-system-prompt Use tend.",
+            "--mcp-config /tmp/mcp.json",
+            "--add-dir /extra",
+        ] {
+            assert!(joined.contains(want), "{want} missing from {joined}");
+        }
+        let plain = cmd().args().join(" ");
+        for absent in [
+            "--model",
+            "--effort",
+            "--permission",
+            "--mcp-config",
+            "--add-dir",
+            "--append",
+        ] {
+            assert!(!plain.contains(absent), "{absent} present in {plain}");
+        }
+    }
+
+    #[test]
+    fn fr_2_the_process_runs_in_the_project_root_with_the_profiles_config_dir() {
+        let env = |c: &ChatCommand| {
+            c.command()
+                .get_envs()
+                .find(|(k, _)| *k == "CLAUDE_CONFIG_DIR")
+                .map(|(_, v)| v.map(|s| s.to_string_lossy().into_owned()))
+        };
+        assert_eq!(
+            env(&cmd()),
+            Some(None),
+            "default profile: removed, not inherited"
+        );
+        let work = ChatCommand {
+            config_dir: Some("/home/me/.claude-work/".into()),
+            ..cmd()
+        };
+        assert_eq!(
+            env(&work),
+            Some(Some("/home/me/.claude-work/".into())),
+            "custom profile: exact text"
+        );
+        assert_eq!(
+            cmd().command().get_current_dir(),
+            Some(Path::new("/work/demo"))
+        );
+    }
+
+    #[test]
+    fn new_session_ids_are_distinct_uuid_v4s() {
+        let (a, b) = (new_session_id(), new_session_id());
+        assert_ne!(a, b);
+        for id in [&a, &b] {
+            let parts: Vec<&str> = id.split('-').collect();
+            assert_eq!(
+                parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
+                [8, 4, 4, 4, 12],
+                "{id}"
+            );
+            assert!(
+                parts[2].starts_with('4') && "89ab".contains(&parts[3][..1]),
+                "{id}"
+            );
+            assert!(id.chars().all(|c| c == '-' || c.is_ascii_hexdigit()));
+        }
     }
 }
