@@ -26,6 +26,11 @@ pub struct Options {
     pub record: Option<String>,
     /// Copy stdin to stdout line by line instead of replaying: a stand-in for the host (`--fake-echo`).
     pub echo: bool,
+    /// Stop before the `result` line and wait for stdin (`--fake-hold`, env `FARMHAND_FAKE_HOLD`).
+    pub hold: bool,
+    /// While holding, answer an interrupt request and finish the turn (`--fake-interrupt-ok`).
+    /// Without it the fake ignores interrupts, like a stuck `claude`.
+    pub interrupt_ok: bool,
 }
 
 impl Options {
@@ -47,6 +52,8 @@ impl Options {
                 }
                 "--fake-stamp" => o.stamp = true,
                 "--fake-echo" => o.echo = true,
+                "--fake-hold" => o.hold = true,
+                "--fake-interrupt-ok" => o.interrupt_ok = true,
                 _ => rest.push(a.clone()),
             }
         }
@@ -59,6 +66,27 @@ pub fn now_micros() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_micros())
+}
+
+/// Splits a fixture at its first `result` line: the turn's body and the lines that end it.
+pub fn split_at_result(fixture: &str) -> (&str, &str) {
+    let mut offset = 0;
+    for line in fixture.split_inclusive('\n') {
+        if line.starts_with("{\"type\":\"result\"") {
+            return fixture.split_at(offset);
+        }
+        offset += line.len();
+    }
+    (fixture, "")
+}
+
+/// The `request_id` of a stdin control request, if the line is an interrupt.
+pub fn interrupt_request_id(line: &str) -> Option<String> {
+    if !line.contains("\"subtype\":\"interrupt\"") {
+        return None;
+    }
+    let rest = line.split("\"request_id\":\"").nth(1)?;
+    Some(rest.split('"').next()?.to_owned())
 }
 
 /// Writes each non-empty line of `fixture` to `out`, flushing after every line as a real
@@ -138,6 +166,27 @@ mod tests {
                 .split_once('\t')
                 .is_some_and(|(t, json)| t.parse::<u128>().is_ok() && json == "{\"a\":1}")
         );
+    }
+
+    #[test]
+    fn the_fixture_splits_before_its_result_line() {
+        let (head, tail) = split_at_result("{\"type\":\"a\"}\n{\"type\":\"result\",\"x\":1}\n");
+        assert_eq!(
+            (head, tail),
+            ("{\"type\":\"a\"}\n", "{\"type\":\"result\",\"x\":1}\n")
+        );
+        assert_eq!(
+            split_at_result("{\"type\":\"a\"}\n"),
+            ("{\"type\":\"a\"}\n", "")
+        );
+    }
+
+    #[test]
+    fn interrupts_are_recognised_with_their_request_id() {
+        let line =
+            r#"{"type":"control_request","request_id":"req-7","request":{"subtype":"interrupt"}}"#;
+        assert_eq!(interrupt_request_id(line).as_deref(), Some("req-7"));
+        assert_eq!(interrupt_request_id(r#"{"type":"user"}"#), None);
     }
 
     #[test]

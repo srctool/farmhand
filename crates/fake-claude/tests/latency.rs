@@ -40,6 +40,7 @@ fn nfr_1_stdout_to_view_under_100ms() {
                 "--fake-delay-ms",
                 "1",
             ])
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
             .expect("spawn fake claude");
