@@ -7,8 +7,8 @@
 //! M1 (work items M1-1, M1-2, M1-4, M1-8); M0 only settles the facts they depend on.
 
 pub mod claude;
-pub mod options;
 pub mod mcp;
+pub mod options;
 pub mod outputs;
 pub mod profiles;
 pub mod store;
