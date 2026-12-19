@@ -1,0 +1,11 @@
+{
+  "name": "@srctool/farmhand-sessions",
+  "version": "0.0.0",
+  "description": "Farmhand's sessions view",
+  "license": "MPL-2.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  }
+}

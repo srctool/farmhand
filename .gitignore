@@ -1,1 +1,4 @@
 .worktree/
+target/
+node_modules/
+dist/
