@@ -1,0 +1,5 @@
+{"type":"session-owner","accountUuid":"REDACTED","organizationUuid":"REDACTED","sessionId":"aaaaaaaa-0000-4000-8000-000000000001","via":"login"}
+{"type":"api-request-route","provider":"anthropic","credential":"login","sessionId":"aaaaaaaa-0000-4000-8000-000000000001"}
+{"parentUuid":null,"isSidechain":false,"type":"user","message":{"role":"user","content":[{"type":"text","text":"Add a README to the demo project"}]},"uuid":"u1","timestamp":"2026-12-18T09:00:00.000Z","cwd":"/work/demo","sessionId":"aaaaaaaa-0000-4000-8000-000000000001"}
+{"parentUuid":"u1","isSidechain":false,"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"text","text":"Done."}]},"uuid":"a1","timestamp":"2026-12-18T09:00:05.000Z","cwd":"/work/demo","sessionId":"aaaaaaaa-0000-4000-8000-000000000001"}
+{"type":"future-line-kind","x":1}
