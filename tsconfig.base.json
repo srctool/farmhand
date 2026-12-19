@@ -10,6 +10,7 @@
     "declaration": true,
     "sourceMap": true,
     "skipLibCheck": true,
+    "types": ["node"],
     "isolatedModules": true,
     "verbatimModuleSyntax": true
   }

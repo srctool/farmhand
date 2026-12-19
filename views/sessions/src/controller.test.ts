@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (C) 2026 Farmhand contributors
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Host, SessionSummary } from "@srctool/farmhand-protocol";
+import { SessionsController } from "./controller.js";
+import { render } from "./render.js";
+
+const NOW = new Date(2026, 11, 19, 15).getTime();
+const iso = (daysAgo: number) => new Date(2026, 11, 19 - daysAgo, 10).toISOString();
+const sess = (
+  id: string,
+  title: string,
+  daysAgo: number,
+  extra: Partial<SessionSummary> = {},
+): SessionSummary => ({
+  id,
+  title,
+  pinned: false,
+  lastActivity: iso(daysAgo),
+  state: "idle",
+  ...extra,
+});
+
+const PROFILES = {
+  profiles: [
+    { id: "personal", name: "Personal", icon: "🌱", folder: null, signedIn: true, account: "a" },
+    { id: "work", name: "Work", icon: "💼", folder: "/w", signedIn: true, account: "b" },
+  ],
+  current: "personal",
+};
+
+/** A sample store on a fake host: sessions per profile; every call is recorded. */
+function fakeHost(sessions: Record<string, SessionSummary[]>, fail: Set<string> = new Set()) {
+  const calls: Array<[string, unknown]> = [];
+  const host: Host = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      calls.push([method, params]);
+      if (fail.has(method)) throw new Error("boom");
+      if (method === "farmhand.profiles.list") return PROFILES as T;
+      if (method === "farmhand.sessions.list") {
+        const p = params as { profileId: string };
+        return { sessions: sessions[p.profileId] ?? [], cursor: null } as T;
+      }
+      return {} as T;
+    },
+  };
+  return { host, calls };
+}
+
+const STORE = {
+  personal: [
+    sess("a", "Add a README", 0),
+    sess("b", "Fix the build", 1, { pinned: true }),
+    sess("c", "Plan <b>x</b>", 3, { state: "running" }),
+  ],
+  work: [sess("w1", "Quarterly report", 0, { state: "waiting" })],
+};
+
+test("FR-9 the list renders from a sample store on the fake host, grouped by day", async () => {
+  const { host } = fakeHost(STORE);
+  const c = new SessionsController({ host, root: "/p" });
+  await c.load();
+  const html = render(c.state, NOW);
+  assert.match(html, /<h3>Pinned<\/h3>.*Fix the build/s);
+  assert.match(html, /<h3>Today<\/h3>.*Add a README/s);
+  assert.ok(html.indexOf("Pinned") < html.indexOf("Today"));
+  assert.match(html, /Personal/);
+});
+
+test("FR-9 each row shows its state: running and waiting have a chip, idle none", async () => {
+  const { host } = fakeHost(STORE);
+  const c = new SessionsController({ host, root: "/p" });
+  await c.load();
+  const html = render(c.state, NOW);
+  assert.match(
+    html,
+    /data-state="running"[^>]*>(?:<span[^>]*>.*?<\/span>)?<span class="title">Plan[\s\S]*?Running/,
+  );
+  assert.equal(html.match(/class="chip"/g)?.length, 1);
+});
+
+test("FR-9 titles are escaped, so a title cannot inject markup", async () => {
+  const { host } = fakeHost(STORE);
+  const c = new SessionsController({ host, root: "/p" });
+  await c.load();
+  const html = render(c.state, NOW);
+  assert.ok(!html.includes("<b>x</b>"));
+  assert.ok(html.includes("Plan &lt;b&gt;x&lt;/b&gt;"));
+});
+
+test("FR-11 typing in the search box narrows the list to matching titles", async () => {
+  const { host } = fakeHost(STORE);
+  const c = new SessionsController({ host, root: "/p" });
+  await c.load();
+  c.setQuery("build");
+  assert.deepEqual(
+    c.visible().map((s) => s.id),
+    ["b"],
+  );
+  assert.match(render(c.state, NOW), /Fix the build/);
+  assert.doesNotMatch(render(c.state, NOW), /Add a README/);
+  c.setQuery("zzz");
+  assert.match(render(c.state, NOW), /No chats match/);
+});
+
+test("FR-20 switching profile asks the sidecar and shows that profile's sessions", async () => {
+  const { host, calls } = fakeHost(STORE);
+  const c = new SessionsController({ host, root: "/p" });
+  await c.load();
+  await c.switchProfile("work");
+  assert.deepEqual(calls.find(([m]) => m === "farmhand.profiles.switch")?.[1], { id: "work" });
+  assert.deepEqual(
+    c.state.sessions.map((s) => s.id),
+    ["w1"],
+  );
+  assert.match(render(c.state, NOW), /Work/);
+  assert.match(render(c.state, NOW), /Waiting for you/);
+});
+
+test("FR-10 rename and pin call the sidecar and update the row at once", async () => {
+  const { host, calls } = fakeHost(STORE);
+  const c = new SessionsController({ host, root: "/p" });
+  await c.load();
+  await c.rename("a", "  Docs  ");
+  await c.pin("a", true);
+  assert.deepEqual(calls.find(([m]) => m === "farmhand.sessions.rename")?.[1], {
+    id: "a",
+    title: "Docs",
+  });
+  assert.deepEqual(calls.find(([m]) => m === "farmhand.sessions.pin")?.[1], {
+    id: "a",
+    pinned: true,
+  });
+  const a = c.state.sessions.find((s) => s.id === "a");
+  assert.equal(a?.title, "Docs");
+  assert.equal(a?.pinned, true);
+  const before = calls.length;
+  await c.rename("a", "   ");
+  assert.equal(calls.length, before, "an empty title is not sent");
+});
+
+test("F2 loading shows skeleton rows, empty shows New chat, error shows Retry", async () => {
+  const { host } = fakeHost({ personal: [] });
+  const c = new SessionsController({ host, root: "/p" });
+  const pending = c.load();
+  assert.match(render(c.state, NOW), /skeleton-row/);
+  await pending;
+  assert.match(render(c.state, NOW), /No chats in this project yet\.[\s\S]*New chat/);
+
+  const broken = fakeHost({}, new Set(["farmhand.sessions.list"]));
+  const b = new SessionsController({ host: broken.host, root: "/p" });
+  await b.load();
+  assert.equal(b.state.status, "error");
+  assert.match(render(b.state, NOW), /Couldn't read chats for Personal\.[\s\S]*Retry/);
+});
+
+test("F2 a retry after an error loads the list", async () => {
+  const failing = new Set(["farmhand.sessions.list"]);
+  const { host } = fakeHost(STORE, failing);
+  const c = new SessionsController({ host, root: "/p" });
+  await c.load();
+  assert.equal(c.state.status, "error");
+  failing.clear();
+  await c.load();
+  assert.equal(c.state.status, "ready");
+  assert.equal(c.state.sessions.length, 3);
+});
+
+test("a store change refreshes the list quietly and a failed refresh keeps what is shown", async () => {
+  const failing = new Set<string>();
+  const data: Record<string, SessionSummary[]> = { personal: [sess("a", "One", 0)] };
+  const { host } = fakeHost(data, failing);
+  const c = new SessionsController({ host, root: "/p" });
+  await c.load();
+  data.personal = [sess("a", "One", 0), sess("n", "New one", 0)];
+  await c.onChanged();
+  assert.equal(c.state.sessions.length, 2);
+  failing.add("farmhand.sessions.list");
+  await c.onChanged();
+  assert.equal(c.state.status, "ready");
+  assert.equal(c.state.sessions.length, 2);
+});
+
+test("an older, slower load never overwrites a newer one", async () => {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  let first = true;
+  const host: Host = {
+    async call<T>(method: string): Promise<T> {
+      if (method === "farmhand.profiles.list") return PROFILES as T;
+      if (first) {
+        first = false;
+        await gate;
+        return { sessions: [sess("old", "Old", 0)], cursor: null } as T;
+      }
+      return { sessions: [sess("new", "New", 0)], cursor: null } as T;
+    },
+  };
+  const c = new SessionsController({ host, root: "/p" });
+  const slow = c.load();
+  await Promise.resolve();
+  const fast = c.load();
+  await fast;
+  release();
+  await slow;
+  assert.deepEqual(
+    c.state.sessions.map((s) => s.id),
+    ["new"],
+  );
+});
