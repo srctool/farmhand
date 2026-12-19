@@ -20,5 +20,5 @@ path = "src/main.rs"
 
 [dependencies]
 farmhand-core = { path = "../farmhand-core" }
-# Farmhand's own settings are JSON values; no derive macros (MIT OR Apache-2.0).
+# Permission answers are JSON values; no derive macros (MIT OR Apache-2.0).
 serde_json = "1.0"
