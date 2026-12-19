@@ -10,6 +10,9 @@
 use std::io::{self, BufRead, Write};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// What `fake-claude --version` prints unless `$FARMHAND_FAKE_VERSION` says otherwise: the minimum Farmhand supports.
+pub const DEFAULT_VERSION: &str = "2.1.351 (Claude Code)";
+
 /// What the fake does, parsed from `--fake-*` flags.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Options {

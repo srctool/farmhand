@@ -21,3 +21,8 @@ Ruling: the sign-in check is advisory and a failed real chat is authoritative �
 Ruling: never canonicalise a profile's folder string — the keychain entry is keyed by a hash of the exact `CLAUDE_CONFIG_DIR` text, and a trailing slash signs the user out — cost if wrong: a profile that looks signed out for no visible reason.
 Ruling: Archived reads Claude desktop's `claude-code-sessions` records read-only and only five keys, and is optional — the format is private and holds personal data — cost if wrong: Archived shows only Farmhand's own flags until the reader is updated.
 Ruling: M0-5 needs one more `fs` read path outside the project and profile folders — it is a manifest permission change, so it is not added here and waits for the author's approval — cost if wrong: M1's Archived work item is blocked until it is decided.
+- 2026-12-19 M1-1 (#1): `farmhand-core::claude` finds `claude` (setting, `$FARMHAND_CLAUDE`, `PATH`) and checks its version; `fake-claude --version` added. F8 view deferred to M1-10 (see Ruling).
+
+Ruling: M1-1 delivers the core only; the F8 screen waits for the chat view (M1-10) — a view needs the sidecar's `farmhand.check` method, which arrives with M1-5 — cost if wrong: F8 lands a few tasks later than the roadmap row implies.
+Ruling: a configured `claude` path that does not exist is an error, never a fallback to `PATH` — the user chose that binary on purpose — cost if wrong: a typo in settings blocks chats until fixed instead of silently using another install.
+Ruling: no `thiserror`; `ClaudeError` implements `Display` and `Error` by hand — avoids the Unicode-3.0 licence exception in `deny.toml` for one small enum — cost if wrong: more boilerplate per error type; adopt `thiserror` with the exception if error enums multiply.
