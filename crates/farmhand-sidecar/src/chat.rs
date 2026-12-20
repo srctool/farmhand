@@ -79,6 +79,8 @@ pub enum ChatError {
     Encode(EncodeError),
     /// Writing to the process failed; it probably just ended.
     Write(io::Error),
+    /// A folder the session panel may not add (FR-15); the text says why.
+    Folder(String),
 }
 
 impl ChatError {
@@ -88,6 +90,7 @@ impl ChatError {
             ChatError::UnknownChat(_) => "farmhand-chat-find-notFound",
             ChatError::Encode(_) => "farmhand-chat-message-unsupported",
             ChatError::Write(_) => "farmhand-chat-run-exited",
+            ChatError::Folder(_) => "farmhand-chat-folder-refused",
         }
     }
 }
@@ -99,6 +102,7 @@ impl std::fmt::Display for ChatError {
             ChatError::UnknownChat(id) => write!(f, "no chat {id}"),
             ChatError::Encode(e) => write!(f, "{e}"),
             ChatError::Write(e) => write!(f, "could not write to claude: {e}"),
+            ChatError::Folder(why) => write!(f, "{why}"),
         }
     }
 }
@@ -341,6 +345,52 @@ impl ChatManager {
             .collect();
         all.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
         all
+    }
+
+    /// The chat's working folder and the folders added to it (FR-15).
+    pub fn folders(&self, chat_id: &str) -> Option<(PathBuf, Vec<PathBuf>)> {
+        lock(&self.chats)
+            .get(chat_id)
+            .map(|c| (c.spec.root.clone(), c.spec.add_dirs.clone()))
+    }
+
+    /// Adds a folder to the chat (`--add-dir` from the next process start; a running process keeps
+    /// the folders it was started with). Refused when it is not a folder, is already part of the
+    /// chat, or overlaps the project of a chat under another profile (Architecture › folder isolation).
+    pub fn add_folder(&mut self, chat_id: &str, folder: &Path) -> Result<Vec<PathBuf>, ChatError> {
+        let folder = std::fs::canonicalize(folder)
+            .ok()
+            .filter(|f| f.is_dir())
+            .ok_or_else(|| ChatError::Folder(format!("{} is not a folder", folder.display())))?;
+        let mut chats = lock(&self.chats);
+        let own = chats
+            .get(chat_id)
+            .ok_or_else(|| ChatError::UnknownChat(chat_id.to_owned()))?;
+        let (own_profile, own_root) = (own.spec.profile_id.clone(), own.spec.root.clone());
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+        if canon(&own_root) == folder || own.spec.add_dirs.iter().any(|d| canon(d) == folder) {
+            return Err(ChatError::Folder(format!(
+                "{} is already part of this chat",
+                folder.display()
+            )));
+        }
+        let overlaps = |root: &Path| {
+            let root = canon(root);
+            folder.starts_with(&root) || root.starts_with(&folder)
+        };
+        if chats.iter().any(|(id, c)| {
+            id != chat_id && c.spec.profile_id != own_profile && overlaps(&c.spec.root)
+        }) {
+            return Err(ChatError::Folder(format!(
+                "{} belongs to a project open under another profile",
+                folder.display()
+            )));
+        }
+        let chat = chats
+            .get_mut(chat_id)
+            .ok_or_else(|| ChatError::UnknownChat(chat_id.to_owned()))?;
+        chat.spec.add_dirs.push(folder);
+        Ok(chat.spec.add_dirs.clone())
     }
 
     /// The session id of a chat.

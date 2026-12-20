@@ -26,7 +26,11 @@ importers:
         specifier: workspace:*
         version: link:../../protocol
 
-  views/session-panel: {}
+  views/session-panel:
+    dependencies:
+      '@srctool/farmhand-protocol':
+        specifier: workspace:*
+        version: link:../../protocol
 
   views/sessions:
     dependencies:

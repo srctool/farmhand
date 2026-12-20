@@ -9,7 +9,7 @@
 //! Chat context, compact, outputs and connectors read what the runner saw (`Shared`).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -743,6 +743,30 @@ impl App {
         Ok(json!({"servers": servers}))
     }
 
+    /// `farmhand.chat.folders`: the working folder and the folders added to the chat (FR-15).
+    pub async fn chat_folders(&self, _ctx: Context, params: Value) -> Result<Value, RpcError> {
+        let chat = params["chatId"].as_str().ok_or_else(|| invalid("chatId"))?;
+        let found = lock(&self.manager).as_ref().and_then(|m| m.folders(chat));
+        let (root, added) = found
+            .ok_or_else(|| rpc_error("farmhand-chat-find-notFound", format!("no chat {chat}")))?;
+        Ok(json!({"root": root.display().to_string(), "added": paths(&added)}))
+    }
+
+    /// `farmhand.chat.addFolder`: adds a folder to the chat; it reaches Claude Code at the chat's
+    /// next process start (`--add-dir`).
+    pub async fn chat_add_folder(&self, _ctx: Context, params: Value) -> Result<Value, RpcError> {
+        let chat = params["chatId"].as_str().ok_or_else(|| invalid("chatId"))?;
+        let folder = params["folder"].as_str().ok_or_else(|| invalid("folder"))?;
+        let mut guard = lock(&self.manager);
+        let manager = guard
+            .as_mut()
+            .ok_or_else(|| rpc_error("farmhand-chat-find-notFound", format!("no chat {chat}")))?;
+        let added = manager
+            .add_folder(chat, Path::new(folder))
+            .map_err(|e| rpc_error(e.code(), e.to_string()))?;
+        Ok(json!({"added": paths(&added)}))
+    }
+
     fn known_chat(&self, chat: &str) -> Result<(), RpcError> {
         let known = lock(&self.manager)
             .as_ref()
@@ -870,6 +894,8 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     route!("farmhand.chat.outputs", chat_outputs);
     route!("farmhand.chat.connectors", chat_connectors);
     route!("farmhand.chat.permission", chat_permission);
+    route!("farmhand.chat.folders", chat_folders);
+    route!("farmhand.chat.addFolder", chat_add_folder);
     route!("lifecycle.saveState", save_state);
     route!("lifecycle.restoreState", restore_state);
     let a = app;
@@ -877,4 +903,8 @@ pub fn sprout(app: Arc<App>) -> Sprout {
         let a = a.clone();
         async move { a.mcp_call(ctx, p).await }
     })
+}
+
+fn paths(list: &[PathBuf]) -> Vec<String> {
+    list.iter().map(|p| p.display().to_string()).collect()
 }
