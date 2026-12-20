@@ -28,6 +28,14 @@ export interface ViewState {
   /** Tool results shown in full. */
   showAll: ReadonlySet<string>;
   draft: string;
+  /** What the chat is pinned to (FR-27), shown on its tab. */
+  pin?: { profile: string; folder: string };
+}
+
+/** The last part of a folder path, for the tab: `/work/demo/` is `demo`. */
+export function folderName(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? path;
 }
 
 export const OUTPUT_LIMIT = 2000;
@@ -45,6 +53,10 @@ export function render(s: ViewState): string {
   const banner = blocker(s.blocker);
   return `<header><h2 data-action="rename" title="Double-click to rename">${escapeHtml(s.title)}</h2>${
     RUN_LABEL[s.run] ? `<span class="chip">${RUN_LABEL[s.run]}</span>` : ""
+  }${
+    s.pin
+      ? `<span class="chip pin" title="${escapeHtml(s.pin.folder)}">${escapeHtml(s.pin.profile)} · ${escapeHtml(folderName(s.pin.folder))}</span>`
+      : ""
   }<button data-action="menu" aria-haspopup="menu" aria-label="More">⋯</button></header>${banner}<div class="messages" aria-live="polite">${
     s.loading ? skeleton() : s.transcript.entries.map((e) => entry(e, s)).join("")
   }</div>${s.exited ? exited(s.exited.stderrTail) : ""}${promptBox(s, banner !== "")}`;

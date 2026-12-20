@@ -7,7 +7,7 @@ import { type ChatEvent, type ChatHost, ErrorCodes } from "@srctool/farmhand-pro
 import { ChatController } from "./controller.js";
 import { renderMarkdown } from "./markdown.js";
 import { buildMessage, insertMention, keyAction, mentionQuery, resumeCommand } from "./prompt.js";
-import { render } from "./render.js";
+import { folderName, render } from "./render.js";
 import { pendingPermission, replay } from "./transcript.js";
 
 const OPTS = {
@@ -321,4 +321,19 @@ test("a user's message with HTML is shown as text", () => {
     transcript: replay([{ kind: "user", text: "<script>x</script>", attachments: [] }]),
   });
   assert.ok(!html.includes("<script>"));
+});
+
+test("FR-27 the chat header shows the profile and the folder it is pinned to", () => {
+  const c = new ChatController({
+    host: { call: async () => ({}) as never },
+    root: "/work/demo/",
+    profileId: "work",
+    profileName: "Work",
+    signInCommand: "claude",
+  });
+  const html = render(c.state);
+  assert.match(html, /class="chip pin" title="\/work\/demo\/">Work · demo</);
+  assert.equal(folderName("C:\\Users\\me\\proj"), "proj");
+  const { pin: _pin, ...unpinned } = c.state;
+  assert.doesNotMatch(render(unpinned), /class="chip pin"/);
 });

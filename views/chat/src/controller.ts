@@ -58,6 +58,7 @@ export class ChatController {
       expanded: new Set(),
       showAll: new Set(),
       draft: "",
+      pin: { profile: o.profileName, folder: o.root },
     };
   }
 

@@ -379,13 +379,17 @@ fn fr_2_a_message_during_a_turn_goes_to_the_same_process() {
     let (chat, _) = m.start(spec, &msg("first")).unwrap();
     until(&rx, is_state(ChatState::Running));
     m.send(&chat, &msg("second")).unwrap();
-    let rec = fx.wait_record(|l| l.iter().filter(|x| x.starts_with("stdin ")).count() == 2);
+    // Waits for the text, not just the line count: the fake writes a line in several pieces, so a
+    // line that has begun ("stdin ") may not yet hold the message.
+    let rec = fx.wait_record(|l| {
+        l.iter().filter(|x| x.starts_with("stdin ")).count() == 2
+            && l.iter().any(|x| x.contains("second"))
+    });
     assert_eq!(
         rec.iter().filter(|l| l.starts_with("argv ")).count(),
         1,
         "one process for the chat"
     );
-    assert!(rec.iter().any(|l| l.contains("second")));
     assert_eq!(m.active(), 1);
     m.shutdown();
 }

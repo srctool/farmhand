@@ -540,7 +540,7 @@ async fn fr_27_save_state_lists_chats_without_transcripts_and_says_which_run() {
     assert_eq!(chats[0]["profileId"], "personal");
     assert_eq!(chats[0]["root"], root);
     let keys: Vec<&String> = chats[0].as_object().expect("object").keys().collect();
-    assert_eq!(keys.len(), 4, "only ids, folder and flag: {keys:?}");
+    assert_eq!(keys.len(), 5, "only ids, folder, field and flag: {keys:?}");
 }
 
 #[tokio::test]
@@ -1102,5 +1102,93 @@ async fn fr_15_the_panel_lists_a_chats_folders_and_adds_one_or_refuses_it() {
         .request("farmhand.chat.folders", json!({"chatId": "nope"}))
         .await;
     assert!(format!("{:?}", unknown.outcome.expect_err("unknown")).contains("notFound"));
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+#[tokio::test]
+async fn fr_27_a_chat_without_a_profile_gets_the_shown_one_and_is_pinned_with_its_field() {
+    let mut host = ready("simple-reply", &[]).await;
+    let folder = host.storage.join("work-claude");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let added = host
+        .request(
+            "farmhand.profiles.add",
+            json!({"name": "Work", "icon": "home", "folder": folder.display().to_string()}),
+        )
+        .await
+        .outcome
+        .expect("add");
+    let work = added["profile"]["id"].as_str().expect("id").to_owned();
+    host.request("farmhand.profiles.switch", json!({"id": work}))
+        .await
+        .outcome
+        .expect("switch");
+    let root = std::env::temp_dir().display().to_string();
+    host.request(
+        "farmhand.chat.start",
+        json!({"root": root, "message": {"text": "hi"}}),
+    )
+    .await
+    .outcome
+    .expect("start");
+    let saved = host
+        .request("lifecycle.saveState", json!({}))
+        .await
+        .outcome
+        .expect("save");
+    assert_eq!(saved["state"]["chats"][0]["profileId"], work.as_str());
+    assert_eq!(saved["state"]["chats"][0]["field"], "software");
+    // Another profile asked for later does not move the chat (FR-27: never changed).
+    let sid = saved["state"]["chats"][0]["sessionId"]
+        .as_str()
+        .expect("session")
+        .to_owned();
+    host.request(
+        "farmhand.chat.send",
+        json!({"sessionId": sid, "root": "/elsewhere", "profileId": "other", "message": {"text": "again"}}),
+    )
+    .await
+    .outcome
+    .expect("send");
+    let saved = host
+        .request("lifecycle.saveState", json!({}))
+        .await
+        .outcome
+        .expect("save");
+    assert_eq!(saved["state"]["chats"].as_array().map(Vec::len), Some(1));
+    assert_eq!(saved["state"]["chats"][0]["profileId"], work.as_str());
+    assert_eq!(saved["state"]["chats"][0]["root"], root.as_str());
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+#[tokio::test]
+async fn fr_28_a_restored_chat_keeps_the_field_it_was_made_in_and_a_bad_field_falls_back() {
+    let mut host = ready("simple-reply", &[]).await;
+    let root = std::env::temp_dir().display().to_string();
+    let good = "11111111-2222-4333-8444-555555555555";
+    let bad = "22222222-2222-4333-8444-555555555555";
+    host.request(
+        "lifecycle.restoreState",
+        json!({"state": {"version": 1, "chats": [
+            {"sessionId": good, "root": root, "field": "design"},
+            {"sessionId": bad, "root": root, "field": "../escape --x"}
+        ]}}),
+    )
+    .await
+    .outcome
+    .expect("restore");
+    let read = |key: &str| -> Value {
+        let file = host.storage.join("mcp").join(format!("{key}.json"));
+        serde_json::from_str(&std::fs::read_to_string(file).expect("config")).expect("json")
+    };
+    assert_eq!(
+        read(&format!("open-{good}"))["mcpServers"]["croft"]["args"],
+        json!(["mcp", "--field", "design"])
+    );
+    assert_eq!(
+        read(&format!("open-{bad}"))["mcpServers"]["croft"]["args"],
+        json!(["mcp", "--field", "software"]),
+        "an unreadable field is replaced by the window's, never used"
+    );
     let _ = std::fs::remove_dir_all(&host.storage);
 }
