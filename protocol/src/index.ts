@@ -2,5 +2,6 @@
 // Copyright (C) 2026 Farmhand contributors
 
 export * from "./chat.js";
+export * from "./commands.js";
 export * from "./panel.js";
 export * from "./sessions.js";

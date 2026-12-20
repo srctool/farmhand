@@ -20,11 +20,31 @@ export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): 
     const caret = box?.selectionStart ?? null;
     el.innerHTML = render(controller.state);
     const next = el.querySelector("textarea");
-    if (focused && next) {
+    const find = el.querySelector<HTMLInputElement>("input[data-find]");
+    const findFocused = findHadFocus;
+    findHadFocus = false;
+    const want = controller.focusRequest;
+    controller.focusRequest = null;
+    if (want === "find" && find) {
+      find.focus();
+      find.select();
+    } else if (want === "prompt" && next) {
+      next.focus();
+      next.setSelectionRange(next.value.length, next.value.length);
+    } else if (findFocused && find) {
+      find.focus();
+      find.setSelectionRange(find.value.length, find.value.length);
+    } else if (focused && next) {
       next.focus();
       if (caret !== null) next.setSelectionRange(caret, caret);
     }
   };
+  // The find box keeps focus across repaints while you type in it.
+  let findHadFocus = false;
+  const beforePaint = controller.subscribe(() => {
+    findHadFocus = document.activeElement?.matches("input[data-find]") ?? false;
+  });
+  void beforePaint;
   controller.subscribe(paint);
   void controller.loadCommands();
   // A pasted image attaches (UI spec › Prompt box). Text pastes are left to the browser.
@@ -41,10 +61,25 @@ export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): 
   });
   el.addEventListener("input", (e) => {
     if (e.target instanceof HTMLTextAreaElement) controller.setDraft(e.target.value);
+    else if (e.target instanceof HTMLInputElement && e.target.matches("[data-find]"))
+      controller.setFind(e.target.value);
   });
   el.addEventListener("keydown", (e) => {
-    if (e.target instanceof HTMLTextAreaElement) {
-      if (keyAction(e.key, e.shiftKey, e.isComposing) === "send") {
+    // The host binds ⌘F too; this covers a view that has focus before the host's key arrives.
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      controller.command("farmhand.findInChat");
+    } else if (e.target instanceof HTMLInputElement && e.target.matches("[data-find]")) {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        controller.moveFind(e.shiftKey ? -1 : 1);
+      } else if (e.key === "Escape") {
+        controller.closeFind();
+        controller.focusRequest = "prompt";
+      }
+    } else if (e.target instanceof HTMLTextAreaElement) {
+      if (e.key === "ArrowUp" && !e.shiftKey && controller.editLast()) e.preventDefault();
+      else if (keyAction(e.key, e.shiftKey, e.isComposing) === "send") {
         e.preventDefault();
         void controller.send();
       }
@@ -68,6 +103,12 @@ export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): 
         return void controller.answer("allowChat");
       case "deny":
         return void controller.answer("deny");
+      case "find-next":
+        return controller.moveFind(1);
+      case "find-prev":
+        return controller.moveFind(-1);
+      case "find-close":
+        return controller.closeFind();
       case "pick-command":
         controller.pickCommand(id);
         return void el.querySelector("textarea")?.focus();

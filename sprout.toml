@@ -27,3 +27,88 @@ id = "profiles"
 
 [interfaces]
 recommends = ["scm", "terminal", "devices"]
+
+# Commands, the profile switcher and the Farmhand menu (Croft ADR-50, ADR-51; keys: docs/design/04).
+# The same list is `COMMANDS` in views/shared/src/commands.ts; a test keeps the two equal.
+[[contributes.commands]]
+id = "farmhand.newChat"
+part = "chat"
+title = "New Chat"
+keybinding = "mod+n"
+
+[[contributes.commands]]
+id = "farmhand.resumeChat"
+part = "chat"
+title = "Resume a Chat…"
+
+[[contributes.commands]]
+id = "farmhand.stop"
+part = "chat"
+title = "Stop"
+keybinding = "mod+."
+
+[[contributes.commands]]
+id = "farmhand.focusPrompt"
+part = "chat"
+title = "Focus the Prompt"
+keybinding = "mod+l"
+
+[[contributes.commands]]
+id = "farmhand.findInChat"
+part = "chat"
+title = "Find in Chat"
+keybinding = "mod+f"
+
+[[contributes.commands]]
+id = "farmhand.toggleSessionPanel"
+part = "session-panel"
+title = "Show or Hide the Session Panel"
+keybinding = "mod+shift+i"
+
+[[contributes.switchers]]
+id = "profile"
+part = "profiles"
+title = "Profile"
+keybinding = "mod+alt+P"
+
+[[contributes.menus]]
+part = "chat"
+menu = "sprout"
+command = "farmhand.newChat"
+group = "chat"
+order = 1
+
+[[contributes.menus]]
+part = "chat"
+menu = "sprout"
+command = "farmhand.resumeChat"
+group = "chat"
+order = 2
+
+[[contributes.menus]]
+part = "chat"
+menu = "sprout"
+command = "farmhand.stop"
+group = "chat"
+order = 3
+
+[[contributes.menus]]
+part = "profiles"
+menu = "sprout"
+switcher = "profile"
+group = "profile"
+order = 1
+
+[[contributes.menus]]
+part = "chat"
+menu = "sprout"
+command = "farmhand.findInChat"
+group = "find"
+order = 1
+
+[[contributes.menus]]
+part = "session-panel"
+menu = "view"
+command = "farmhand.toggleSessionPanel"
+group = "panel"
+order = 1

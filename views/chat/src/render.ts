@@ -5,6 +5,7 @@
 
 import type { Attachment, RunState, SlashCommand } from "@srctool/farmhand-protocol";
 import { ErrorCodes } from "@srctool/farmhand-protocol";
+import { type FindState, findMatches } from "./find.js";
 import { escapeHtml, renderMarkdown } from "./markdown.js";
 import { matchCommands, slashQuery } from "./prompt.js";
 import type { Entry, Transcript } from "./transcript.js";
@@ -31,6 +32,7 @@ export interface ViewState {
   draft: string;
   /** What the chat is pinned to (FR-27), shown on its tab. */
   pin?: { profile: string; folder: string };
+  find: FindState;
   /** Images and files waiting to be sent with the next message (FR-12). */
   attachments?: Attachment[];
   /** The `/` list; empty until it is loaded. */
@@ -66,9 +68,32 @@ export function render(s: ViewState): string {
     s.pin
       ? `<span class="chip pin" title="${escapeHtml(s.pin.folder)}">${escapeHtml(s.pin.profile)} · ${escapeHtml(folderName(s.pin.folder))}</span>`
       : ""
-  }<button data-action="menu" aria-haspopup="menu" aria-label="More">⋯</button></header>${banner}<div class="messages" aria-live="polite">${
-    s.loading ? skeleton() : s.transcript.entries.map((e) => entry(e, s)).join("")
+  }<button data-action="menu" aria-haspopup="menu" aria-label="More">⋯</button></header>${banner}${findBar(s)}<div class="messages" aria-live="polite">${
+    s.loading ? skeleton() : entries(s)
   }</div>${s.exited ? exited(s.exited.stderrTail) : ""}${promptBox(s, banner !== "")}`;
+}
+
+/** The messages, with those that hold the search marked and the current one flagged. */
+function entries(s: ViewState): string {
+  const hits = s.find.open ? findMatches(s.transcript, s.find.query) : [];
+  return s.transcript.entries
+    .map((e, i) => {
+      const at = hits.indexOf(i);
+      const html = entry(e, s);
+      return at < 0
+        ? html
+        : `<div class="find-hit" data-current="${at === s.find.current}">${html}</div>`;
+    })
+    .join("");
+}
+
+/** The find bar: a box, "2 of 5", previous and next, close. */
+function findBar(s: ViewState): string {
+  if (!s.find.open) return "";
+  const n = findMatches(s.transcript, s.find.query).length;
+  const status =
+    s.find.query.trim() === "" ? "" : n === 0 ? "No matches" : `${s.find.current + 1} of ${n}`;
+  return `<div class="find" role="search"><input type="search" data-find placeholder="Find in this chat" aria-label="Find in this chat" value="${escapeHtml(s.find.query)}"><span class="count" aria-live="polite">${status}</span><button data-action="find-prev" aria-label="Previous match"${n === 0 ? " disabled" : ""}>↑</button><button data-action="find-next" aria-label="Next match"${n === 0 ? " disabled" : ""}>↓</button><button data-action="find-close" aria-label="Close find">✕</button></div>`;
 }
 
 function skeleton(): string {

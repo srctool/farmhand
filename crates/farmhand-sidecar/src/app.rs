@@ -45,6 +45,9 @@ pub const STATE_VERSION: u64 = 1;
 const MAX_RESTORED: usize = 50;
 const TOOL_USE_WAIT: Duration = Duration::from_millis(1500);
 
+/// The id of the profile switcher in the manifest (`[[contributes.switchers]]`).
+const SWITCHER: &str = "profile";
+
 /// What the sidecar needs from its surroundings; tests change it, `main` uses the defaults.
 #[derive(Debug, Clone, Default)]
 pub struct Config {
@@ -140,6 +143,8 @@ pub struct App {
     profiles: Mutex<ProfileSet>,
     meta: Mutex<MetaStore>,
     remote: Mutex<Remote>,
+    /// Whether the profile switcher's items have been sent to the host.
+    switcher_sent: Mutex<bool>,
     /// Claude desktop's archived records, read at most every 30 seconds (FR-36).
     desktop: Mutex<Option<(u64, Vec<DesktopArchived>)>>,
     status: Arc<Mutex<StatusCache>>,
@@ -280,6 +285,7 @@ impl App {
             profiles: Mutex::new(ProfileSet::new()),
             meta: Mutex::new(MetaStore::new()),
             remote: Mutex::new(Remote::default()),
+            switcher_sent: Mutex::new(false),
             desktop: Mutex::new(None),
             status: Arc::default(),
             logins: Arc::default(),
@@ -769,12 +775,88 @@ impl App {
         Ok(self.remote_json())
     }
 
+    /// Tells the host which profiles the switcher offers and which is shown (Croft ADR-50): it
+    /// makes "Switch profile…", "Next profile" and one "Switch to <name>" command per item. Sent
+    /// in the background, because nothing here depends on the host's answer.
+    fn sync_switcher(&self, ctx: &Context) {
+        let (items, current) = {
+            let set = lock(&self.profiles);
+            let items: Vec<Value> = set
+                .profiles()
+                .iter()
+                .map(|p| json!({"id": p.id, "label": p.name}))
+                .collect();
+            (items, set.current().map(|p| p.id.clone()))
+        };
+        let client = ctx.client.clone();
+        tokio::spawn(async move {
+            let _: Result<Value, _> = client
+                .call(
+                    "switchers.setItems",
+                    &json!({"switcherId": SWITCHER, "items": items}),
+                )
+                .await;
+            if let Some(id) = current {
+                let _: Result<Value, _> = client
+                    .call(
+                        "switchers.setCurrent",
+                        &json!({"switcherId": SWITCHER, "itemId": id}),
+                    )
+                    .await;
+            }
+        });
+    }
+
+    /// `switchers.selected`: the user picked a profile in the host's picker or pressed its key.
+    /// Switching shows another profile; chats keep running in their own (FR-20).
+    pub async fn switcher_selected(&self, ctx: Context, params: Value) {
+        if params["switcherId"] != SWITCHER {
+            return;
+        }
+        let Some(id) = params["itemId"].as_str() else {
+            return;
+        };
+        if self.load(&ctx).await.is_err() || lock(&self.profiles).switch(id).is_err() {
+            return;
+        }
+        self.persist(&ctx).await;
+        // The session list and the chat headers follow.
+        let _: Result<Value, _> = ctx
+            .client
+            .call(
+                "events.publish",
+                &json!({"topic": "farmhand.profile.changed", "payload": {"current": id}}),
+            )
+            .await;
+    }
+
+    /// `commands.execute`: the host ran one of Farmhand's commands (a menu item or a key). The views
+    /// do the work, so it is handed to them as an event.
+    pub async fn commands_execute(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        let id = params["id"].as_str().ok_or_else(|| invalid("id"))?;
+        if !id.starts_with("farmhand.") {
+            return Err(invalid("id"));
+        }
+        let _: Result<Value, _> = ctx
+            .client
+            .call(
+                "events.publish",
+                &json!({"topic": "farmhand.command", "payload": {"id": id, "args": params["args"]}}),
+            )
+            .await;
+        Ok(Value::Null)
+    }
+
     fn profile_err(e: ProfileError) -> RpcError {
         rpc_error(e.code(), e.to_string())
     }
 
     pub async fn profiles_list(&self, ctx: Context, _params: Value) -> Result<Value, RpcError> {
         self.load(&ctx).await?;
+        // The first list is the first sign of a host with views: the switcher's items go out now.
+        if !std::mem::replace(&mut *lock(&self.switcher_sent), true) {
+            self.sync_switcher(&ctx);
+        }
         let profiles = lock(&self.profiles).clone();
         Ok(json!({
             "profiles": profiles.profiles().iter().map(|p| self.profile_json(p)).collect::<Vec<_>>(),
@@ -792,6 +874,7 @@ impl App {
             .map_err(Self::profile_err)?
             .clone();
         self.persist(&ctx).await;
+        self.sync_switcher(&ctx);
         Ok(json!({"profile": self.profile_json(&profile)}))
     }
 
@@ -808,6 +891,7 @@ impl App {
             .map_err(Self::profile_err)?;
         let profile = lock(&self.profiles).get(id).cloned().unwrap_or(profile);
         self.persist(&ctx).await;
+        self.sync_switcher(&ctx);
         Ok(json!({"profile": self.profile_json(&profile)}))
     }
 
@@ -818,6 +902,7 @@ impl App {
         lock(&self.status).forget(id);
         self.persist(&ctx).await;
         self.reconcile_remote();
+        self.sync_switcher(&ctx);
         Ok(json!({}))
     }
 
@@ -830,6 +915,7 @@ impl App {
             .id
             .clone();
         self.persist(&ctx).await;
+        self.sync_switcher(&ctx);
         Ok(json!({"current": current}))
     }
 
@@ -1509,6 +1595,16 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     route!("farmhand.chat.addFolder", chat_add_folder);
     route!("lifecycle.saveState", save_state);
     route!("lifecycle.restoreState", restore_state);
+    let a = app.clone();
+    s = s.method("commands.execute", move |ctx, p: Value| {
+        let a = a.clone();
+        async move { a.commands_execute(ctx, p).await }
+    });
+    let a = app.clone();
+    s = s.notification("switchers.selected", move |ctx, p: Value| {
+        let a = a.clone();
+        async move { a.switcher_selected(ctx, p).await }
+    });
     let a = app;
     s.method("mcp.call", move |ctx, p: Value| {
         let a = a.clone();
