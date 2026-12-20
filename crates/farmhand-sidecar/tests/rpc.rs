@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use croft_protocol::codec::MessageCodec;
 use croft_protocol::handshake::{self, IdRef, InitializeParams, SproutInfo};
-use croft_protocol::{Id, Message, Request, Response};
+use croft_protocol::{Id, Message, Notification, Request, Response};
 use farmhand_core::claude::Lookup;
 use farmhand_sidecar::app::{App, Config, sprout};
 use futures_util::{SinkExt, StreamExt};
@@ -70,6 +70,11 @@ impl Host {
             Message::Request(r) => {
                 let params = r.params.clone().unwrap_or(Value::Null);
                 let result = match r.method.as_str() {
+                    // Recorded like events, under the method name, so a test can wait for them.
+                    "switchers.setItems" | "switchers.setCurrent" => {
+                        self.published.push((r.method.clone(), params.clone()));
+                        Value::Null
+                    }
                     "events.publish" => {
                         self.published.push((
                             params["topic"].as_str().unwrap_or("").to_owned(),
@@ -1562,5 +1567,86 @@ async fn fr_11_a_search_stops_reading_chat_text_at_its_budget_and_says_so() {
         "the oldest was past the budget: {ids:?}"
     );
     assert_eq!(r["partial"], true);
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+#[tokio::test]
+async fn fr_24_the_profile_switcher_gets_its_items_and_a_pick_switches_the_shown_profile() {
+    let mut host = ready("simple-reply", &[]).await;
+    let folder = host.storage.join("work-claude");
+    std::fs::create_dir_all(&folder).expect("folder");
+    host.request(
+        "farmhand.profiles.add",
+        json!({"name": "Personal", "icon": "", "folder": null}),
+    )
+    .await
+    .outcome
+    .expect("add");
+    let work = host
+        .request(
+            "farmhand.profiles.add",
+            json!({"name": "Work", "icon": "", "folder": folder.display().to_string()}),
+        )
+        .await
+        .outcome
+        .expect("add");
+    let work_id = work["profile"]["id"].as_str().expect("id").to_owned();
+    // The host is told the items and the shown profile (Croft makes "Switch to Work" etc. from them).
+    let items = host
+        .until(|t, v| {
+            t == "switchers.setItems" && v["items"].as_array().is_some_and(|i| i.len() == 2)
+        })
+        .await;
+    assert_eq!(items["switcherId"], "profile");
+    assert_eq!(items["items"][1], json!({"id": work_id, "label": "Work"}));
+    host.until(|t, v| t == "switchers.setCurrent" && v["itemId"] != work_id.as_str())
+        .await;
+    // The user picks Work in the host's picker.
+    host.send(Notification::new(
+        "switchers.selected",
+        Some(json!({"switcherId": "profile", "itemId": work_id})),
+    ))
+    .await;
+    let changed = host.until(|t, _| t == "farmhand.profile.changed").await;
+    assert_eq!(changed["current"], work_id.as_str());
+    let list = host
+        .request("farmhand.profiles.list", json!({}))
+        .await
+        .outcome
+        .expect("list");
+    assert_eq!(list["current"], work_id.as_str());
+    // Another switcher, or a profile that is not there, changes nothing.
+    host.send(Notification::new(
+        "switchers.selected",
+        Some(json!({"switcherId": "other", "itemId": "x"})),
+    ))
+    .await;
+    host.send(Notification::new(
+        "switchers.selected",
+        Some(json!({"switcherId": "profile", "itemId": "nope"})),
+    ))
+    .await;
+    let list = host
+        .request("farmhand.profiles.list", json!({}))
+        .await
+        .outcome
+        .expect("list");
+    assert_eq!(list["current"], work_id.as_str());
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+#[tokio::test]
+async fn fr_24_a_command_the_host_runs_reaches_the_views_as_an_event_and_only_farmhands_own() {
+    let mut host = ready("simple-reply", &[]).await;
+    host.request("commands.execute", json!({"id": "farmhand.findInChat"}))
+        .await
+        .outcome
+        .expect("execute");
+    let event = host.until(|t, _| t == "farmhand.command").await;
+    assert_eq!(event["id"], "farmhand.findInChat");
+    let other = host
+        .request("commands.execute", json!({"id": "graft.commit"}))
+        .await;
+    assert!(other.outcome.is_err(), "only farmhand.* commands");
     let _ = std::fs::remove_dir_all(&host.storage);
 }

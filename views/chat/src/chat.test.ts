@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type ChatEvent, type ChatHost, ErrorCodes } from "@srctool/farmhand-protocol";
 import { ChatController } from "./controller.js";
+import { findMatches, step } from "./find.js";
 import { renderMarkdown } from "./markdown.js";
 import { buildMessage, insertMention, keyAction, mentionQuery, resumeCommand } from "./prompt.js";
 import { folderName, render } from "./render.js";
@@ -76,6 +77,7 @@ function base() {
     expanded: new Set<string>(),
     showAll: new Set<string>(),
     draft: "",
+    find: { open: false, query: "", current: 0 },
   };
 }
 
@@ -336,4 +338,73 @@ test("FR-27 the chat header shows the profile and the folder it is pinned to", (
   assert.equal(folderName("C:\\Users\\me\\proj"), "proj");
   const { pin: _pin, ...unpinned } = c.state;
   assert.doesNotMatch(render(unpinned), /class="chip pin"/);
+});
+
+// FR-24: the chat's own commands, and ↑ in an empty prompt.
+test("FR-24 Stop runs the chat's stop, and Focus the Prompt asks the page to focus it", async () => {
+  const { host, calls } = fakeHost();
+  const c = new ChatController({ host, ...OPTS });
+  await c.send().catch(() => undefined);
+  calls.length = 0;
+  assert.equal(c.command("farmhand.stop"), true);
+  assert.equal(c.command("farmhand.focusPrompt"), true);
+  assert.equal(c.focusRequest, "prompt");
+  assert.equal(c.command("farmhand.newChat"), false, "the shell's, not the chat's");
+});
+
+test("FR-24 ↑ in an empty prompt puts the last message back to edit, and not over a draft", () => {
+  const { host } = fakeHost();
+  const c = new ChatController({ host, ...OPTS });
+  assert.equal(c.editLast(), false, "nothing to edit yet");
+  c.onEvent({ kind: "user", text: "first", attachments: [] });
+  c.onEvent({ kind: "user", text: "second", attachments: [] });
+  assert.equal(c.editLast(), true);
+  assert.equal(c.state.draft, "second");
+  assert.equal(c.editLast(), false, "a draft is never overwritten");
+});
+
+// FR-11 (in this chat): ⌘F.
+test("FR-11 find lists the messages that hold every word, ignoring case, tool output included", () => {
+  const t = replay([
+    { kind: "user", text: "Fix the Login bug", attachments: [] },
+    delta("m1", "Looking at login.ts"),
+    { kind: "toolUse", id: "t1", name: "Read", input: { path: "a" }, summary: "a" },
+    { kind: "toolResult", id: "t1", ok: true, summary: "ok", output: "no match here" },
+  ]);
+  assert.deepEqual(findMatches(t, "login"), [0, 1]);
+  assert.deepEqual(findMatches(t, "LOGIN bug"), [0]);
+  assert.deepEqual(findMatches(t, "no match"), [2]);
+  assert.deepEqual(findMatches(t, "  "), [], "an empty search matches nothing");
+  assert.deepEqual(findMatches(t, "zzz"), []);
+});
+
+test("FR-11 next and previous wrap around, and with no matches stay at 0", () => {
+  assert.equal(step(0, 3, 1), 1);
+  assert.equal(step(2, 3, 1), 0);
+  assert.equal(step(0, 3, -1), 2);
+  assert.equal(step(0, 0, 1), 0);
+});
+
+test("FR-11 ⌘F opens the find bar, typing marks the hits, and Esc closes it", () => {
+  const { host } = fakeHost();
+  const c = new ChatController({ host, ...OPTS });
+  c.onEvent({ kind: "user", text: "alpha", attachments: [] });
+  c.onEvent({ kind: "user", text: "beta alpha", attachments: [] });
+  assert.doesNotMatch(render(c.state), /class="find"/);
+  c.command("farmhand.findInChat");
+  assert.equal(c.focusRequest, "find");
+  assert.match(render(c.state), /role="search"/);
+  c.setFind("alpha");
+  let html = render(c.state);
+  assert.match(html, /1 of 2/);
+  assert.equal(html.match(/class="find-hit"/g)?.length, 2);
+  assert.match(html, /data-current="true"/);
+  c.moveFind(1);
+  html = render(c.state);
+  assert.match(html, /2 of 2/);
+  c.setFind("nothing");
+  assert.match(render(c.state), /No matches/);
+  c.closeFind();
+  assert.doesNotMatch(render(c.state), /class="find"|find-hit/);
+  assert.equal(c.state.find.query, "nothing", "reopening keeps the last words");
 });

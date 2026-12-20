@@ -7,10 +7,12 @@ import {
   type ChatEvent,
   type ChatHost,
   type ChatStateEvent,
+  type CommandId,
   ErrorCodes,
   type PermissionAnswer,
   type RunState,
 } from "@srctool/farmhand-protocol";
+import { closedFind, findMatches, step } from "./find.js";
 import { buildMessage } from "./prompt.js";
 import type { Blocker, ViewState } from "./render.js";
 import { apply, emptyTranscript, markAnswered, pendingPermission, replay } from "./transcript.js";
@@ -45,6 +47,8 @@ export class ChatController {
   private listeners = new Set<(s: ViewState) => void>();
   private readonly o: Options;
   private knownPaths = new Set<string>();
+  /** What the page should focus after the next paint: set by a command, taken by `mount`. */
+  focusRequest: "prompt" | "find" | null = null;
 
   constructor(o: Options) {
     this.o = o;
@@ -59,6 +63,7 @@ export class ChatController {
       showAll: new Set(),
       draft: "",
       pin: { profile: o.profileName, folder: o.root },
+      find: closedFind(),
     };
   }
 
@@ -149,6 +154,59 @@ export class ChatController {
       chatId: this.chatId,
       requestId: card.requestId,
       answer,
+    });
+  }
+
+  /**
+   * A command the host ran (menu or key). The ones about the window (new chat, the panel) are the
+   * shell's; these are the chat's own. Returns whether it was handled here.
+   */
+  command(id: CommandId): boolean {
+    switch (id) {
+      case "farmhand.stop":
+        void this.stop();
+        return true;
+      case "farmhand.focusPrompt":
+        this.focusRequest = "prompt";
+        this.set({});
+        return true;
+      case "farmhand.findInChat":
+        this.focusRequest = "find";
+        this.openFind();
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /** `↑` in an empty prompt: puts the last message you sent back to edit (UI spec › Keys). */
+  editLast(): boolean {
+    if (this.state.draft !== "") return false;
+    const last = [...this.state.transcript.entries].reverse().find((e) => e.type === "user");
+    if (last?.type !== "user") return false;
+    this.focusRequest = "prompt";
+    this.set({ draft: last.text });
+    return true;
+  }
+
+  /** `⌘F`: opens the find bar (it keeps the last words), or closes it when it is open. */
+  openFind(): void {
+    this.set({ find: { ...this.state.find, open: true } });
+  }
+
+  closeFind(): void {
+    this.set({ find: { ...this.state.find, open: false } });
+  }
+
+  setFind(query: string): void {
+    this.set({ find: { open: true, query, current: 0 } });
+  }
+
+  /** Enter and Shift+Enter in the find box, and the arrows: the next or previous match, wrapping. */
+  moveFind(direction: 1 | -1): void {
+    const count = findMatches(this.state.transcript, this.state.find.query).length;
+    this.set({
+      find: { ...this.state.find, current: step(this.state.find.current, count, direction) },
     });
   }
 
