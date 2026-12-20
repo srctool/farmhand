@@ -47,6 +47,11 @@ fn run(opts: &Options, claude_args: &[String]) -> io::Result<()> {
     {
         return auth_status(&mut out);
     }
+    if claude_args.first().map(String::as_str) == Some("auth")
+        && claude_args.get(1).map(String::as_str) == Some("login")
+    {
+        return auth_login(opts, claude_args);
+    }
     if claude_args.first().map(String::as_str) == Some("remote-control") {
         return remote_control(opts, claude_args);
     }
@@ -130,6 +135,34 @@ fn auth_status(out: &mut impl Write) -> io::Result<()> {
             "no fake-auth.json and no FARMHAND_FAKE_AUTH",
         )),
     }
+}
+
+/// `claude auth login`: after `FARMHAND_FAKE_LOGIN_MS` (the user in the browser) it signs the profile
+/// in by writing `fake-auth.json` in its `CLAUDE_CONFIG_DIR`, like the real one writes its login.
+/// With `FARMHAND_FAKE_LOGIN_FAIL` set it gives up with exit code 1 instead. Never talks to a network.
+fn auth_login(opts: &Options, claude_args: &[String]) -> io::Result<()> {
+    if let Some(path) = &opts.record {
+        let mut f = OpenOptions::new().create(true).append(true).open(path)?;
+        writeln!(f, "login argv {}", claude_args.join(" "))?;
+        writeln!(
+            f,
+            "login env CLAUDE_CONFIG_DIR={}",
+            std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_else(|_| "UNSET".to_owned())
+        )?;
+    }
+    let wait: u64 = std::env::var("FARMHAND_FAKE_LOGIN_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    std::thread::sleep(std::time::Duration::from_millis(wait));
+    if std::env::var_os("FARMHAND_FAKE_LOGIN_FAIL").is_some() {
+        std::process::exit(1);
+    }
+    let dir = std::env::var("CLAUDE_CONFIG_DIR").map_err(|_| io::Error::other("no config dir"))?;
+    std::fs::write(
+        std::path::Path::new(&dir).join("fake-auth.json"),
+        r#"{"loggedIn":true,"email":"person@example.test","loginExpiresAt":"2999-01-01T00:00:00Z"}"#,
+    )
 }
 
 /// `claude remote-control`: records how it was started (argv, config folder, working folder, pid),

@@ -75,6 +75,12 @@ pub enum Notice {
         chat_id: ChatId,
         commands: Vec<String>,
     },
+    /// A turn failed because the profile is not signed in (FR-37). Not published as it is: the app
+    /// turns it into the profile's "Signed out" state.
+    AuthFailed {
+        chat_id: ChatId,
+        profile_id: Option<String>,
+    },
 }
 
 /// Why a chat operation failed. Codes are the Protocol's error names.
@@ -613,7 +619,16 @@ fn watch(
                     });
                     send_state(ChatState::Running, None, Vec::new());
                 }
-                Frame::Result { .. } => {
+                Frame::Result { auth_failed, .. } => {
+                    if auth_failed {
+                        let profile_id = lock(chats)
+                            .get(chat_id)
+                            .and_then(|c| c.spec.profile_id.clone());
+                        let _ = notices.send(Notice::AuthFailed {
+                            chat_id: chat_id.to_owned(),
+                            profile_id,
+                        });
+                    }
                     *turn_ended = true;
                     // The turn is over: closing stdin lets `claude` exit, so an idle chat holds no process.
                     lock(stdin).take();

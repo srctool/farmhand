@@ -113,6 +113,8 @@ pub enum Frame {
         is_error: bool,
         stop_reason: String,
         denials: Vec<String>,
+        /// The turn failed because the profile is not signed in (FR-37), judged from the error text.
+        auth_failed: bool,
     },
     /// Answer to a control request we sent (an interrupt).
     Control { request_id: String, ok: bool },
@@ -435,12 +437,31 @@ fn result(v: &Value) -> Frame {
                 .collect()
         })
         .unwrap_or_default();
+    let is_error = v["is_error"].as_bool().unwrap_or(false);
     Frame::Result {
         session_id: str_of(v, "session_id").to_owned(),
-        is_error: v["is_error"].as_bool().unwrap_or(false),
+        is_error,
         stop_reason: str_of(v, "stop_reason").to_owned(),
         denials,
+        auth_failed: is_error
+            && (v["api_error_status"] == 401 || is_auth_failure(str_of(v, "result"))),
     }
+}
+
+/// Whether an error text from Claude Code means "not signed in" (M0-4: "Not logged in · Please run
+/// /login", "Failed to authenticate: this login reached its time limit"). Judged on the words, in
+/// any case; a model's own answer is never an error result, so it cannot trip this.
+pub fn is_auth_failure(text: &str) -> bool {
+    let t = text.to_lowercase();
+    [
+        "not logged in",
+        "please run /login",
+        "failed to authenticate",
+        "authentication_error",
+        "invalid api key",
+    ]
+    .iter()
+    .any(|m| t.contains(m))
 }
 
 fn control(v: &Value) -> Frame {
@@ -967,6 +988,41 @@ mod tests {
                 ("docs".to_owned(), "needs-auth".to_owned(), 2)
             ]
         );
+    }
+
+    #[test]
+    fn fr_37_a_result_that_says_not_logged_in_is_an_auth_failure_and_nothing_else_is() {
+        let line = |text: &str, status: &str| {
+            format!(
+                r#"{{"type":"result","is_error":true,"session_id":"s","stop_reason":"stop_sequence","result":"{text}"{status}}}"#
+            )
+        };
+        for (text, status, failed) in [
+            ("Not logged in · Please run /login", "", true),
+            (
+                "Failed to authenticate: this login reached its time limit",
+                "",
+                true,
+            ),
+            ("anything", r#","api_error_status":401"#, true),
+            ("Rate limit reached", "", false),
+            ("Request failed", r#","api_error_status":500"#, false),
+        ] {
+            let frames = Decoder::new().decode_line(&line(text, status));
+            assert!(
+                matches!(frames.last(), Some(Frame::Result { auth_failed, .. }) if *auth_failed == failed),
+                "{text}: {frames:?}"
+            );
+        }
+        // A good turn that merely talks about logging in is not a failure.
+        let ok = r#"{"type":"result","is_error":false,"session_id":"s","stop_reason":"end_turn","result":"Run /login to sign in"}"#;
+        assert!(matches!(
+            Decoder::new().decode_line(ok).last(),
+            Some(Frame::Result {
+                auth_failed: false,
+                ..
+            })
+        ));
     }
 
     #[test]

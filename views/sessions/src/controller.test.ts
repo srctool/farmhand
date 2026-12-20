@@ -428,3 +428,24 @@ test("FR-14 a chat state event marks the rows that run or wait, and clears the o
     ["idle", "idle"],
   );
 });
+
+test("AC-13 a profile that signs out gets the Signed out badge, only that one, and it clears on sign-in", async () => {
+  const { host } = fakeHost({ personal: [], work: [] });
+  const c = new SessionsController({ host, root: "/p" });
+  await c.load();
+  assert.doesNotMatch(render(c.state, NOW), /Signed out/);
+  c.onProfileStatus({ profileId: "work", signedIn: false });
+  assert.equal(c.state.profiles.find((p) => p.id === "personal")?.signedIn, true);
+  assert.doesNotMatch(render(c.state, NOW), /Signed out/, "Personal is shown: no badge");
+  await c.switchProfile("work");
+  c.onProfileStatus({ profileId: "work", signedIn: false });
+  assert.match(render(c.state, NOW), /data-badge="signed-out">Signed out/);
+  c.onProfileStatus({ profileId: "work", signedIn: true });
+  assert.doesNotMatch(render(c.state, NOW), /Signed out/);
+  c.onProfileStatus({ profileId: "work", signedIn: false, signInFailed: true });
+  assert.equal(
+    c.state.profiles.find((p) => p.id === "work")?.signedIn,
+    true,
+    "a failed sign-in is not a change",
+  );
+});
