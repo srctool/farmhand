@@ -24,6 +24,8 @@ pub struct SessionMeta {
     pub pinned: bool,
     /// "Delete from list": the session is not shown, its files are untouched.
     pub hidden: bool,
+    /// Archived in Farmhand (FR-36): out of the normal list, shown in the Archived section.
+    pub archived: bool,
     /// The session this one was started from (FR-34). Claude Code does not record it in a session
     /// file, so Farmhand does, when it starts the child.
     pub parent: Option<String>,
@@ -31,7 +33,11 @@ pub struct SessionMeta {
 
 impl SessionMeta {
     fn is_default(&self) -> bool {
-        self.title.is_none() && !self.pinned && !self.hidden && self.parent.is_none()
+        self.title.is_none()
+            && !self.pinned
+            && !self.hidden
+            && !self.archived
+            && self.parent.is_none()
     }
 }
 
@@ -108,6 +114,15 @@ impl MetaStore {
         self.update(child, |m| m.parent = parent);
     }
 
+    /// Archives a session in Farmhand's own settings, or brings it back (FR-36).
+    pub fn archive(&mut self, session_id: &str, archived: bool) {
+        self.update(session_id, |m| m.archived = archived);
+    }
+
+    pub fn is_archived(&self, session_id: &str) -> bool {
+        self.get(session_id).archived
+    }
+
     /// Hides a session from the list, or shows it again.
     pub fn hide(&mut self, session_id: &str, hidden: bool) {
         self.update(session_id, |m| m.hidden = hidden);
@@ -130,7 +145,7 @@ impl MetaStore {
             .into_iter()
             .filter_map(|info| {
                 let meta = self.get(&info.id);
-                (!meta.hidden).then(|| ListedSession {
+                (!meta.hidden && !meta.archived).then(|| ListedSession {
                     title: meta.title.unwrap_or_else(|| info.title.clone()),
                     pinned: meta.pinned,
                     parent: meta.parent,
@@ -152,7 +167,7 @@ impl MetaStore {
         json!({
             "version": 1,
             "sessions": self.entries.iter().map(|(id, m)| (id.clone(), json!({
-                "title": m.title, "pinned": m.pinned, "hidden": m.hidden, "parent": m.parent,
+                "title": m.title, "pinned": m.pinned, "hidden": m.hidden, "archived": m.archived, "parent": m.parent,
             }))).collect::<serde_json::Map<_, _>>(),
         })
     }
@@ -165,6 +180,7 @@ impl MetaStore {
                 title: e["title"].as_str().map(str::to_owned),
                 pinned: e["pinned"].as_bool().unwrap_or(false),
                 hidden: e["hidden"].as_bool().unwrap_or(false),
+                archived: e["archived"].as_bool().unwrap_or(false),
                 parent: e["parent"].as_str().map(str::to_owned),
             };
             if !meta.is_default() {

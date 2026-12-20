@@ -29,5 +29,5 @@ recommends = ["scm", "terminal", "devices"]
 
 [permissions]
 process = ["claude"]
-fs = ["project:read", "path:~/.claude*:read"]
+fs = ["project:read", "path:~/.claude*:read", "path:~/Library/Application Support/Claude/claude-code-sessions:read"]
 env = ["CLAUDE_CONFIG_DIR"]

@@ -42,6 +42,23 @@ export interface SessionsList {
   cursor: string | null;
 }
 
+/** `farmhand.sessions.archived` row (FR-36): an archived session of any profile. */
+export interface ArchivedSession {
+  id: string;
+  /** `null` when no profiles are set up yet (the default one). */
+  profileId: string | null;
+  profileName: string;
+  title: string;
+  folder: string;
+  lastActivity: string | null;
+  /** `desktop` rows are read from Claude desktop and can only be brought back there. */
+  source: "farmhand" | "desktop";
+}
+
+export interface ArchivedList {
+  sessions: ArchivedSession[];
+}
+
 /** What a view needs from the host: calls to the sidecar. The SDK's client implements it. */
 export interface Host {
   call<T>(method: string, params?: unknown): Promise<T>;

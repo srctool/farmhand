@@ -9,7 +9,7 @@ import { render } from "./render.js";
 
 export interface Callbacks {
   /** The user opened a session, or asked for a new chat (`null`). */
-  open(sessionId: string | null): void;
+  open(sessionId: string | null, profileId?: string | null): void;
 }
 
 export function mount(
@@ -31,14 +31,24 @@ export function mount(
   };
   controller.subscribe(paint);
   el.addEventListener("input", (e) => {
-    if (e.target instanceof HTMLInputElement) controller.setQuery(e.target.value);
+    if (!(e.target instanceof HTMLInputElement)) return;
+    if (e.target.dataset.archived !== undefined) void controller.searchArchived(e.target.value);
+    else controller.setQuery(e.target.value);
   });
   el.addEventListener("click", (e) => {
     const target = e.target instanceof Element ? e.target : null;
     const action = target?.closest<HTMLElement>("[data-action]")?.dataset.action;
     if (action === "new-chat") callbacks.open(null);
     else if (action === "retry") void controller.load();
-    else if (action === "toggle-children") {
+    else if (action === "toggle-archived") void controller.toggleArchived();
+    else if (action === "retry-archived") void controller.loadArchived();
+    else if (action === "unarchive") {
+      const id = target?.closest<HTMLElement>("[data-id]")?.dataset.id;
+      if (id) void controller.archive(id, false);
+    } else if (target?.closest(".archived-row")) {
+      const row = target.closest<HTMLElement>(".archived-row");
+      if (row?.dataset.id) callbacks.open(row.dataset.id, row.dataset.profile || null);
+    } else if (action === "toggle-children") {
       const id = target?.closest<HTMLElement>("[data-id]")?.dataset.id;
       if (id) controller.toggleChildren(id);
     } else {
