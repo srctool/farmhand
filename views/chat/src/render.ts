@@ -3,9 +3,10 @@
 
 /** F1 and its banners as HTML strings: a pure function of the state, so each state is testable. */
 
-import type { RunState } from "@srctool/farmhand-protocol";
+import type { Attachment, RunState, SlashCommand } from "@srctool/farmhand-protocol";
 import { ErrorCodes } from "@srctool/farmhand-protocol";
 import { escapeHtml, renderMarkdown } from "./markdown.js";
+import { matchCommands, slashQuery } from "./prompt.js";
 import type { Entry, Transcript } from "./transcript.js";
 
 /** Why the chat cannot run, from the Protocol's error codes. */
@@ -30,6 +31,12 @@ export interface ViewState {
   draft: string;
   /** What the chat is pinned to (FR-27), shown on its tab. */
   pin?: { profile: string; folder: string };
+  /** Images and files waiting to be sent with the next message (FR-12). */
+  attachments?: Attachment[];
+  /** The `/` list; empty until it is loaded. */
+  commands?: SlashCommand[];
+  /** Why the last attachment was refused, shown above the prompt. */
+  attachError?: string | null;
 }
 
 /** The last part of a folder path, for the tab: `/work/demo/` is `demo`. */
@@ -137,9 +144,31 @@ function permission(e: Entry & { type: "permission" }): string {
 
 function promptBox(s: ViewState, blocked: boolean): string {
   const running = s.run === "running" || s.run === "starting" || s.run === "waiting";
-  return `<footer><textarea aria-label="Message" rows="2" ${blocked ? "disabled" : ""}>${escapeHtml(s.draft)}</textarea>${
+  const files = s.attachments ?? [];
+  const chips = files.length
+    ? `<div class="attachments">${files
+        .map(
+          (a, i) =>
+            `<span class="chip attachment" data-kind="${a.kind}">${escapeHtml(folderName(a.path))}<button data-action="remove-attachment" data-id="${i}" aria-label="Remove ${escapeHtml(folderName(a.path))}">✕</button></span>`,
+        )
+        .join("")}</div>`
+    : "";
+  const error = s.attachError
+    ? `<p class="attach-error" role="alert">${escapeHtml(s.attachError)}</p>`
+    : "";
+  const q = slashQuery(s.draft, s.draft.length);
+  const hits = q === null ? [] : matchCommands(s.commands ?? [], q);
+  const menu = hits.length
+    ? `<ul class="slash" role="listbox" aria-label="Commands and skills">${hits
+        .map(
+          (c) =>
+            `<li role="option" data-action="pick-command" data-id="${escapeHtml(c.name)}"><strong>/${escapeHtml(c.name)}</strong>${c.kind === "skill" ? ' <span class="chip">skill</span>' : ""}</li>`,
+        )
+        .join("")}</ul>`
+    : "";
+  return `<footer>${menu}${error}${chips}<textarea aria-label="Message" rows="2" ${blocked ? "disabled" : ""}>${escapeHtml(s.draft)}</textarea>${
     running
       ? '<button data-action="stop" aria-label="Stop">Stop</button>'
-      : `<button data-action="send" class="primary" ${blocked || !s.draft.trim() ? "disabled" : ""}>Send</button>`
+      : `<button data-action="send" class="primary" ${blocked || (!s.draft.trim() && files.length === 0) ? "disabled" : ""}>Send</button>`
   }</footer>`;
 }

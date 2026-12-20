@@ -6,7 +6,15 @@ import { test } from "node:test";
 import { type ChatEvent, type ChatHost, ErrorCodes } from "@srctool/farmhand-protocol";
 import { ChatController } from "./controller.js";
 import { renderMarkdown } from "./markdown.js";
-import { buildMessage, insertMention, keyAction, mentionQuery, resumeCommand } from "./prompt.js";
+import {
+  buildMessage,
+  insertMention,
+  keyAction,
+  matchCommands,
+  mentionQuery,
+  resumeCommand,
+  slashQuery,
+} from "./prompt.js";
 import { folderName, render } from "./render.js";
 import { pendingPermission, replay } from "./transcript.js";
 
@@ -336,4 +344,104 @@ test("FR-27 the chat header shows the profile and the folder it is pinned to", (
   assert.equal(folderName("C:\\Users\\me\\proj"), "proj");
   const { pin: _pin, ...unpinned } = c.state;
   assert.doesNotMatch(render(unpinned), /class="chip pin"/);
+});
+
+// FR-12: attachments and the / list.
+test("FR-12 an image alone is a message, and attachments go out with it", () => {
+  const image = { kind: "image" as const, path: "/s/a.png" };
+  assert.equal(buildMessage("  ", new Set()), null);
+  assert.deepEqual(buildMessage("", new Set(), [image])?.attachments, [image]);
+  assert.equal(buildMessage("look", new Set(), [image])?.text, "look");
+});
+
+test("FR-12 a pasted image is saved by the sidecar, shows as a chip, goes with the message and can be removed", async () => {
+  const { host, calls } = fakeHost();
+  const attach: ChatHost = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      if (method === "farmhand.chat.attach") return { path: "/s/attachments/p.png" } as T;
+      return host.call<T>(method, params);
+    },
+  };
+  const c = new ChatController({ host: attach, ...OPTS });
+  await c.attachImage("QUJD");
+  const html = render(c.state);
+  assert.match(html, /class="chip attachment" data-kind="image">p\.png/);
+  assert.match(html, /data-action="send"[^>]*>Send/);
+  assert.doesNotMatch(
+    html.match(/<button data-action="send"[^>]*>/)?.[0] ?? "",
+    /disabled/,
+    "send is enabled with an image alone",
+  );
+  c.attachFile("/p/notes.md");
+  c.removeAttachment(1);
+  assert.equal(c.state.attachments?.length, 1);
+  c.setDraft("what is this");
+  await c.send();
+  const sent = calls.find(([m]) => m === "farmhand.chat.start")?.[1] as {
+    message: { attachments: unknown[] };
+  };
+  assert.deepEqual(sent.message.attachments, [{ kind: "image", path: "/s/attachments/p.png" }]);
+  assert.deepEqual(c.state.attachments, [], "sent: the chips are gone");
+});
+
+test("FR-12 a refused image shows why, and a refused send keeps the image", async () => {
+  const refuse: ChatHost = {
+    async call<T>(method: string): Promise<T> {
+      if (method === "farmhand.chat.attach")
+        throw {
+          message: "the image is larger than 5 MB",
+          data: { code: ErrorCodes.messageUnsupported },
+        };
+      throw {
+        message: "could not read the image a.png",
+        data: { code: ErrorCodes.messageUnsupported },
+      };
+    },
+  };
+  const c = new ChatController({ host: refuse, ...OPTS });
+  await c.attachImage("QUJD");
+  assert.match(render(c.state), /role="alert">the image is larger than 5 MB/);
+  c.attachFile("/p/a.png");
+  c.setDraft("hi");
+  await c.send();
+  assert.equal(c.state.draft, "hi");
+  assert.equal(c.state.attachments?.length, 1, "kept so nothing is lost");
+  assert.match(render(c.state), /could not read the image a\.png/);
+});
+
+test("FR-12 / at the start of the prompt opens the command list, filtered as you type", async () => {
+  assert.equal(slashQuery("/re", 3), "re");
+  assert.equal(slashQuery("/", 1), "");
+  assert.equal(slashQuery("look /re", 8), null, "only at the start");
+  assert.equal(slashQuery("/review now", 11), null, "the word is done");
+  const all = [
+    { name: "compact", source: "claude" as const },
+    { name: "review", source: "claude" as const },
+    { name: "pr-review", source: "project" as const, kind: "skill" as const },
+  ];
+  assert.deepEqual(
+    matchCommands(all, "rev").map((c) => c.name),
+    ["review", "pr-review"],
+  );
+  assert.equal(matchCommands(all, "").length, 3);
+  const { host } = fakeHost();
+  const list: ChatHost = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      if (method === "farmhand.chat.commands") return { commands: all } as T;
+      return host.call<T>(method, params);
+    },
+  };
+  const c = new ChatController({ host: list, ...OPTS });
+  await c.loadCommands();
+  c.setDraft("/rev");
+  const html = render(c.state);
+  assert.match(html, /role="listbox"/);
+  assert.match(
+    html,
+    /<strong>\/review<\/strong>.*<strong>\/pr-review<\/strong> <span class="chip">skill/s,
+  );
+  assert.doesNotMatch(html, /\/compact/);
+  c.pickCommand("review");
+  assert.equal(c.state.draft, "/review ");
+  assert.doesNotMatch(render(c.state), /role="listbox"/);
 });

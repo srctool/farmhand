@@ -3,7 +3,7 @@
 
 /** The prompt box's logic (FR-12): keys, @ mentions, building the message. */
 
-import type { UserMessage } from "@srctool/farmhand-protocol";
+import type { Attachment, SlashCommand, UserMessage } from "@srctool/farmhand-protocol";
 
 export type KeyAction = "send" | "newline" | "none";
 
@@ -37,14 +37,39 @@ export function insertMention(
   };
 }
 
+/** The word after a `/` at the very start of the prompt, while the caret is still in it; else null. */
+export function slashQuery(text: string, caret: number): string | null {
+  const m = /^\/([^\s/]*)$/.exec(text.slice(0, caret));
+  return m && !/\s/.test(text.slice(caret, caret + 1)) ? (m[1] ?? "") : null;
+}
+
+/** The commands that match what was typed after the `/`: names that start with it first, then those that hold it. */
+export function matchCommands(
+  all: readonly SlashCommand[],
+  query: string,
+  limit = 8,
+): SlashCommand[] {
+  const q = query.toLowerCase();
+  const starts = all.filter((c) => c.name.toLowerCase().startsWith(q));
+  const holds = all.filter(
+    (c) => !c.name.toLowerCase().startsWith(q) && c.name.toLowerCase().includes(q),
+  );
+  return [...starts, ...holds].slice(0, limit);
+}
+
 /** `@path` words that were picked from the file list become mentions. Only paths in `known` count. */
-export function buildMessage(text: string, known: ReadonlySet<string>): UserMessage | null {
+export function buildMessage(
+  text: string,
+  known: ReadonlySet<string>,
+  attachments: readonly Attachment[] = [],
+): UserMessage | null {
   const trimmed = text.trim();
-  if (!trimmed) return null;
+  // An image alone is a message: "what is this?" is often what the picture says.
+  if (!trimmed && attachments.length === 0) return null;
   const mentions = [...trimmed.matchAll(/(?:^|\s)@(\S+)/g)]
     .map((m) => m[1] ?? "")
     .filter((p) => known.has(p));
-  return { text: trimmed, attachments: [], mentions: [...new Set(mentions)] };
+  return { text: trimmed, attachments: [...attachments], mentions: [...new Set(mentions)] };
 }
 
 /** The line to copy for "Open in terminal" (04 - UI Specification › Header). */
