@@ -59,6 +59,8 @@ export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): 
         return controller.toggleTool(id);
       case "show-all":
         return controller.showAll(id);
+      case "sign-in-again":
+        return void controller.signInAgain();
       case "check-again":
       case "resume":
         return void controller.checkAgain();

@@ -445,6 +445,11 @@ impl StatusCache {
         Some(status)
     }
 
+    /// The remembered status, fresh or not, without asking anyone.
+    pub fn peek(&self, profile_id: &str) -> Option<&Status> {
+        self.entries.get(profile_id)
+    }
+
     /// A real chat failed to authenticate: that outranks `auth status` (M0-4).
     pub fn mark_signed_out(&mut self, profile_id: &str, now: u64) {
         self.entries.insert(

@@ -173,6 +173,19 @@ export class SessionsController {
     if (this.state.archived.open) await this.loadArchived();
   }
 
+  /**
+   * A profile's sign-in changed (`farmhand.profile.status`, FR-37): the "Signed out" badge in the
+   * profile menu follows. The other profiles keep what they show.
+   */
+  onProfileStatus(e: { profileId: string; signedIn: boolean; signInFailed?: boolean }): void {
+    if (e.signInFailed) return;
+    this.set({
+      profiles: this.state.profiles.map((p) =>
+        p.id === e.profileId ? { ...p, signedIn: e.signedIn } : p,
+      ),
+    });
+  }
+
   /** The store changed (a terminal chat, a new message): reload quietly, keeping what is shown. */
   async onChanged(): Promise<void> {
     const generation = ++this.generation;

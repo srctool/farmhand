@@ -31,6 +31,7 @@ use srctool_sprout::{Context, Sprout};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::chat::{ChatManager, ChatSpec, Notice};
+use crate::login::{Ended, Logins};
 use crate::meta::MetaStore;
 use crate::permission::{Answer, Decision, PermissionBridge, Request};
 use crate::remote::{Remote, State as RemoteState};
@@ -56,6 +57,9 @@ pub struct Config {
     pub extra_env: Vec<(String, String)>,
     /// The user's home (`None`: `$HOME`); the default profile's store is `<home>/.claude`.
     pub home: Option<PathBuf>,
+    /// How often "Sign in again" looks at its login and how long it waits (`None`: 1 s, 10 min).
+    pub login_poll: Option<Duration>,
+    pub login_wait: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -78,7 +82,8 @@ pub struct App {
     remote: Mutex<Remote>,
     /// Claude desktop's archived records, read at most every 30 seconds (FR-36).
     desktop: Mutex<Option<(u64, Vec<DesktopArchived>)>>,
-    status: Mutex<StatusCache>,
+    status: Arc<Mutex<StatusCache>>,
+    logins: Arc<Mutex<Logins>>,
     loaded: Mutex<bool>,
     out: UnboundedSender<Notice>,
     forward: Mutex<Option<UnboundedReceiver<Notice>>>,
@@ -192,7 +197,8 @@ impl App {
             meta: Mutex::new(MetaStore::new()),
             remote: Mutex::new(Remote::default()),
             desktop: Mutex::new(None),
-            status: Mutex::new(StatusCache::default()),
+            status: Arc::default(),
+            logins: Arc::default(),
             loaded: Mutex::new(false),
             out,
             forward: Mutex::new(Some(forward)),
@@ -207,8 +213,25 @@ impl App {
             return;
         };
         let client = ctx.client.clone();
+        let status = self.status.clone();
         tokio::spawn(async move {
             while let Some(notice) = rx.recv().await {
+                // A real chat that could not authenticate outranks `auth status` (M0-4): the
+                // profile is signed out until Claude Code says otherwise (FR-37).
+                if let Notice::AuthFailed {
+                    profile_id: Some(profile),
+                    ..
+                } = &notice
+                {
+                    lock(&status).mark_signed_out(profile, now_secs());
+                    let _: Result<Value, _> = client
+                        .call(
+                            "events.publish",
+                            &json!({"topic": "farmhand.profile.status",
+                                    "payload": {"profileId": profile, "signedIn": false}}),
+                        )
+                        .await;
+                }
                 let Some((topic, payload)) = wire::notice(&notice) else {
                     continue;
                 };
@@ -349,6 +372,7 @@ impl App {
                 .map_or(0, |d| d.as_nanos())
         );
         let spec = self.spec(&ctx, &params, &key, None).await?;
+        self.ensure_signed_in(spec.profile_id.as_deref())?;
         let (chat, session) = {
             let mut guard = self.manager(claude);
             let manager = guard.as_mut().ok_or_else(|| invalid("manager"))?;
@@ -375,6 +399,11 @@ impl App {
             (None, Some(session)) => self.chat_for_session(&ctx, &params, session, None).await?,
             (None, None) => return Err(invalid("chatId or sessionId")),
         };
+        let profile = lock(&self.manager)
+            .as_ref()
+            .and_then(|m| m.infos().into_iter().find(|c| c.chat_id == chat))
+            .and_then(|c| c.profile_id);
+        self.ensure_signed_in(profile.as_deref())?;
         self.bridge.chat_started(&chat);
         let mut guard = lock(&self.manager);
         let manager = guard
@@ -647,6 +676,102 @@ impl App {
             .clone();
         self.persist(&ctx).await;
         Ok(json!({"current": current}))
+    }
+
+    /// Refuses to start or continue a chat on a profile that is signed out (FR-37). The chat is not
+    /// lost: its messages are in Claude Code's store and the view keeps the draft. A mark left by a
+    /// failed chat is checked again first, so signing in from a terminal needs no Farmhand step.
+    fn ensure_signed_in(&self, profile_id: Option<&str>) -> Result<(), RpcError> {
+        let Some(profile) = profile_id.and_then(|id| lock(&self.profiles).get(id).cloned()) else {
+            return Ok(());
+        };
+        let marked = lock(&self.status)
+            .peek(&profile.id)
+            .is_some_and(|s| s.sign_in == SignIn::SignedOut);
+        if !marked {
+            return Ok(());
+        }
+        let claude = self.claude()?;
+        let mut cache = lock(&self.status);
+        cache.forget(&profile.id);
+        let now = now_secs();
+        let status = cache.get(&profile, now, |cfg| run_auth_status(&claude, cfg));
+        match status.map(|s| s.sign_in) {
+            Some(SignIn::SignedOut) => {
+                // Keep the mark, so the next check of the list still shows "Signed out".
+                cache.mark_signed_out(&profile.id, now);
+                Err(rpc_error(
+                    "farmhand-claude-auth-signedOut",
+                    format!("{} isn't signed in", profile.name),
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// `farmhand.profiles.signIn`: runs Claude Code's own login for the profile (FR-37, FH-19), then
+    /// watches it. The answer comes at once (`started`); the result is the event
+    /// `farmhand.profile.status` with `signedIn` true, or `signInFailed` true.
+    pub async fn profiles_sign_in(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        let id = params["id"]
+            .as_str()
+            .ok_or_else(|| invalid("id"))?
+            .to_owned();
+        let profile = lock(&self.profiles).get(&id).cloned().ok_or_else(|| {
+            rpc_error("farmhand-profile-find-notFound", format!("no profile {id}"))
+        })?;
+        let claude = self.claude()?;
+        let started = lock(&self.logins)
+            .start(&id, &claude, &profile.config_dir(), &self.config.extra_env)
+            .map_err(|e| rpc_error("farmhand-claude-auth-login", e.to_string()))?;
+        if started {
+            let logins = self.logins.clone();
+            let status = self.status.clone();
+            let client = ctx.client.clone();
+            let poll = self.config.login_poll.unwrap_or(Duration::from_secs(1));
+            let wait = self.config.login_wait.unwrap_or(Duration::from_secs(600));
+            tokio::spawn(async move {
+                let began = std::time::Instant::now();
+                let ended = loop {
+                    let state = lock(&logins).state(&profile.id);
+                    match state {
+                        Some(Ended::Running) if began.elapsed() < wait => {
+                            tokio::time::sleep(poll).await;
+                        }
+                        Some(Ended::Running) => {
+                            lock(&logins).stop(&profile.id);
+                            break Ended::Failed;
+                        }
+                        Some(done) => break done,
+                        None => break Ended::Failed,
+                    }
+                };
+                // Exit 0 is not proof (M0-4): Claude Code's own status has the last word.
+                let signed_in = ended == Ended::Success && {
+                    let mut cache = lock(&status);
+                    cache.forget(&profile.id);
+                    matches!(
+                        cache
+                            .get(&profile, now_secs(), |cfg| run_auth_status(&claude, cfg))
+                            .map(|s| s.sign_in),
+                        Some(SignIn::SignedIn { .. } | SignIn::Unverified { .. })
+                    )
+                };
+                let payload = if signed_in {
+                    json!({"profileId": profile.id, "signedIn": true})
+                } else {
+                    json!({"profileId": profile.id, "signedIn": false, "signInFailed": true})
+                };
+                let _: Result<Value, _> = client
+                    .call(
+                        "events.publish",
+                        &json!({"topic": "farmhand.profile.status", "payload": payload}),
+                    )
+                    .await;
+            });
+        }
+        Ok(json!({"started": started}))
     }
 
     /// Asks `claude auth status` for the profile (cached 10 minutes).
@@ -1086,6 +1211,7 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     route!("farmhand.profiles.remove", profiles_remove);
     route!("farmhand.profiles.switch", profiles_switch);
     route!("farmhand.profiles.status", profiles_status);
+    route!("farmhand.profiles.signIn", profiles_sign_in);
     route!("farmhand.remote.status", remote_status);
     route!("farmhand.remote.set", remote_set);
     route!("farmhand.sessions.list", sessions_list);
