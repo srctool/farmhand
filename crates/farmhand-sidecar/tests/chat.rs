@@ -498,3 +498,36 @@ fn real_claude_smoke() {
     assert!(second.iter().any(|n| matches!(n, Notice::Event { event: ChatEvent::Text { markdown, .. }, .. } if markdown.to_lowercase().contains("pong"))), "{second:#?}");
     println!("real claude: started, streamed, went idle with no process, resumed with context");
 }
+
+#[test]
+fn fr_15_added_folders_are_kept_for_the_chat_and_refused_when_wrong_or_foreign() {
+    let fx = Fixture::new();
+    let extra = fx.dir.join("extra");
+    let foreign = fx.dir.join("foreign");
+    std::fs::create_dir_all(&extra).unwrap();
+    std::fs::create_dir_all(foreign.join("sub")).unwrap();
+    let (mut m, _rx) = ChatManager::new(fake_claude());
+    let mut mine = fx.spec("simple-reply");
+    mine.profile_id = Some("personal".into());
+    let mut theirs = fx.spec("simple-reply");
+    theirs.root = foreign.clone();
+    theirs.profile_id = Some("work".into());
+    let chat = m.open(mine, "11111111-2222-4333-8444-555555555555");
+    m.open(theirs, "22222222-2222-4333-8444-555555555555");
+    let (_, added) = m.folders(&chat).unwrap();
+    assert!(added.is_empty());
+    let added = m.add_folder(&chat, &extra).unwrap();
+    assert_eq!(added.len(), 1);
+    for (bad, why) in [
+        (extra.clone(), "already part"),
+        (fx.dir.join("missing"), "not a folder"),
+        (foreign.join("sub"), "another profile"),
+        (fx.dir.clone(), "already part"),
+        (fx.dir.parent().unwrap().to_owned(), "another profile"),
+    ] {
+        let e = m.add_folder(&chat, &bad).unwrap_err();
+        assert_eq!(e.code(), "farmhand-chat-folder-refused");
+        assert!(e.to_string().contains(why), "{e} should say {why}");
+    }
+    assert_eq!(m.folders(&chat).unwrap().1.len(), 1, "refusals add nothing");
+}

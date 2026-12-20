@@ -1061,3 +1061,46 @@ async fn fr_6_allow_for_this_chat_answers_the_next_call_without_asking_and_a_bad
         .await;
     assert_eq!(late.outcome.unwrap(), json!({"applied": false}));
 }
+
+#[tokio::test]
+async fn fr_15_the_panel_lists_a_chats_folders_and_adds_one_or_refuses_it() {
+    let mut host = ready("simple-reply", &[]).await;
+    let started = host
+        .request("farmhand.chat.start", start_params(&std::env::temp_dir()))
+        .await
+        .outcome
+        .expect("start");
+    let chat = started["chatId"].clone();
+    let listed = host
+        .request("farmhand.chat.folders", json!({"chatId": chat}))
+        .await
+        .outcome
+        .expect("folders");
+    assert_eq!(listed["added"], json!([]));
+    assert!(listed["root"].as_str().is_some_and(|r| !r.is_empty()));
+    let extra = host.storage.join("extra-folder");
+    std::fs::create_dir_all(&extra).expect("folder");
+    let added = host
+        .request(
+            "farmhand.chat.addFolder",
+            json!({"chatId": chat, "folder": extra.display().to_string()}),
+        )
+        .await
+        .outcome
+        .expect("add");
+    assert_eq!(added["added"].as_array().map(Vec::len), Some(1));
+    let again = host
+        .request(
+            "farmhand.chat.addFolder",
+            json!({"chatId": chat, "folder": extra.display().to_string()}),
+        )
+        .await;
+    assert!(
+        format!("{:?}", again.outcome.expect_err("twice")).contains("farmhand-chat-folder-refused")
+    );
+    let unknown = host
+        .request("farmhand.chat.folders", json!({"chatId": "nope"}))
+        .await;
+    assert!(format!("{:?}", unknown.outcome.expect_err("unknown")).contains("notFound"));
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
