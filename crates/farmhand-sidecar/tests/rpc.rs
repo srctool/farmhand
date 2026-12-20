@@ -846,3 +846,70 @@ async fn fr_8_sessions_get_returns_a_window_of_the_stored_conversation() {
     }
     let _ = std::fs::remove_dir_all(&host.storage);
 }
+
+#[tokio::test]
+async fn fr_16_to_18_context_outputs_connectors_and_compact_follow_the_chat() {
+    let mut host = ready_recording("context-turn", &[]).await;
+    let root = std::env::temp_dir().display().to_string();
+    let started = host
+        .request(
+            "farmhand.chat.start",
+            json!({"root": root, "message": {"text": "go"}}),
+        )
+        .await
+        .outcome
+        .expect("start");
+    let chat = started["chatId"].clone();
+    host.until(is_state("idle")).await;
+    let ask = |m: &str| (m.to_owned(), json!({"chatId": chat}));
+    let (m, p) = ask("farmhand.chat.context");
+    let r = host.request(&m, p).await.outcome.expect("context");
+    assert_eq!(r["usedTokens"], 40_000);
+    assert_eq!(r["windowTokens"], 200_000);
+    assert_eq!(r["percent"], 20.0);
+    let (m, p) = ask("farmhand.chat.outputs");
+    let r = host.request(&m, p).await.outcome.expect("outputs");
+    let files = r["files"].as_array().expect("files");
+    assert_eq!(
+        files.len(),
+        1,
+        "a relative or root path is not a file: {files:?}"
+    );
+    assert_eq!(files[0]["created"], true);
+    assert_eq!(
+        files[0]["adds"],
+        Value::Null,
+        "line counts come with Graft (M2-2)"
+    );
+    let (m, p) = ask("farmhand.chat.connectors");
+    let r = host.request(&m, p).await.outcome.expect("connectors");
+    assert_eq!(
+        r["servers"][0],
+        json!({"name": "croft", "status": "connected", "needsSignIn": false, "tools": 1})
+    );
+    assert_eq!(r["servers"][1]["needsSignIn"], true);
+    let (m, p) = ask("farmhand.chat.compact");
+    host.request(&m, p).await.outcome.expect("compact");
+    // The idle state of the first turn is already behind us: wait for the process to take the line.
+    for _ in 0..100 {
+        if record_of(&host).iter().any(|l| l.contains("/compact")) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        record_of(&host).iter().any(|l| l.contains("/compact")),
+        "{:?}",
+        record_of(&host)
+    );
+    for method in [
+        "farmhand.chat.context",
+        "farmhand.chat.outputs",
+        "farmhand.chat.connectors",
+        "farmhand.chat.compact",
+    ] {
+        let e = host.request(method, json!({"chatId": "nope"})).await;
+        assert!(e.outcome.is_err(), "{method}");
+    }
+    let _ = std::fs::remove_dir_all(&host.storage);
+}

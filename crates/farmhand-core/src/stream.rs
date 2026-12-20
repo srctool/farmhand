@@ -81,6 +81,9 @@ pub enum ChatEvent {
     Usage {
         input_tokens: u64,
         output_tokens: u64,
+        /// Tokens in the context window after the turn, and the window's size (from `result`).
+        used_tokens: Option<u64>,
+        window_tokens: Option<u64>,
         context_percent: Option<f64>,
     },
     Unsupported {
@@ -99,6 +102,8 @@ pub enum Frame {
         cwd: String,
         model: String,
         permission_mode: String,
+        /// The MCP servers the process connected, as `(name, status, tool count)`; no URLs or settings.
+        servers: Vec<(String, String, u32)>,
     },
     /// The turn ended (`result`).
     Result {
@@ -216,11 +221,9 @@ impl Decoder {
             "stream_event" => self.stream_event(&v),
             "assistant" => self.assistant(&v),
             "user" => user(&v),
-            "result" => vec![result(&v)],
+            "result" => with_usage(&v),
             // Real `result` lines carry no `type` in some versions; they are recognised by their keys.
-            "" if v.get("stop_reason").is_some() && v.get("session_id").is_some() => {
-                vec![result(&v)]
-            }
+            "" if v.get("stop_reason").is_some() && v.get("session_id").is_some() => with_usage(&v),
             "control_response" => vec![control(&v)],
             // Usage-window bookkeeping about the account: not a chat event, never forwarded.
             "rate_limit_event" => vec![Frame::Ignored],
@@ -249,6 +252,8 @@ impl Decoder {
             "message_delta" if event["usage"].is_object() => vec![Frame::Event(ChatEvent::Usage {
                 input_tokens: event["usage"]["input_tokens"].as_u64().unwrap_or(0),
                 output_tokens: event["usage"]["output_tokens"].as_u64().unwrap_or(0),
+                used_tokens: None,
+                window_tokens: None,
                 context_percent: None,
             })],
             _ => vec![Frame::Ignored],
@@ -312,14 +317,70 @@ fn system(v: &Value, line: &str) -> Frame {
             cwd: str_of(v, "cwd").to_owned(),
             model: str_of(v, "model").to_owned(),
             permission_mode: str_of(v, "permissionMode").to_owned(),
+            servers: v["mcp_servers"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|s| {
+                            let name = str_of(s, "name");
+                            let prefix = format!("mcp__{name}__");
+                            let tools = v["tools"].as_array().map_or(0, |t| {
+                                t.iter()
+                                    .filter_map(Value::as_str)
+                                    .filter(|n| n.starts_with(&prefix))
+                                    .count()
+                            });
+                            (
+                                name.to_owned(),
+                                str_of(s, "status").to_owned(),
+                                tools as u32,
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
         },
         // Hooks and listings echo the user's own context into the stream: drop, never forward.
         "hook_started" | "hook_response" | "hook_progress" | "status" | "commands_changed"
-        | "post_turn_summary" | "task_started" | "task_summary" | "task_notification" => {
-            Frame::Ignored
-        }
+        | "compact_boundary" | "post_turn_summary" | "task_started" | "task_summary"
+        | "task_notification" => Frame::Ignored,
         _ => unsupported(line),
     }
+}
+
+/// A `result` line, preceded by a `usage` event when it says how full the context window is.
+fn with_usage(v: &Value) -> Vec<Frame> {
+    let mut frames = Vec::new();
+    // The last model call of the turn holds what the window contains now; the totals add all calls.
+    let last = v["usage"]["iterations"]
+        .as_array()
+        .and_then(|a| a.last())
+        .unwrap_or(&v["usage"]);
+    let used: u64 = [
+        "input_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+    ]
+    .iter()
+    .filter_map(|k| last[*k].as_u64())
+    .sum();
+    let window = v["modelUsage"]
+        .as_object()
+        .and_then(|m| m.values().find_map(|u| u["contextWindow"].as_u64()))
+        .filter(|w| *w > 0);
+    if let Some(window) = window
+        && used > 0
+    {
+        frames.push(Frame::Event(ChatEvent::Usage {
+            input_tokens: v["usage"]["input_tokens"].as_u64().unwrap_or(0),
+            output_tokens: v["usage"]["output_tokens"].as_u64().unwrap_or(0),
+            used_tokens: Some(used),
+            window_tokens: Some(window),
+            context_percent: Some(used as f64 * 100.0 / window as f64),
+        }));
+    }
+    frames.push(result(v));
+    frames
 }
 
 fn result(v: &Value) -> Frame {
@@ -650,6 +711,8 @@ mod tests {
             vec![Frame::Event(ChatEvent::Usage {
                 input_tokens: 2,
                 output_tokens: 4,
+                used_tokens: None,
+                window_tokens: None,
                 context_percent: None
             })]
         );
@@ -775,5 +838,49 @@ mod tests {
             frames.len(),
             unsupported.len()
         );
+    }
+
+    #[test]
+    fn fr_16_a_result_with_a_model_usage_gives_a_context_usage_event_before_the_result() {
+        let line = include_str!("../../../tests/fixtures/streams/context-turn.jsonl")
+            .lines()
+            .last()
+            .expect("result line");
+        let frames = Decoder::new().decode_line(line);
+        assert_eq!(frames.len(), 2);
+        // The last model call of the turn is what the window holds: 6 + 30000 + 9994.
+        assert!(matches!(
+            &frames[0],
+            Frame::Event(ChatEvent::Usage { used_tokens: Some(40_000), window_tokens: Some(200_000), context_percent: Some(p), .. }) if (*p - 20.0).abs() < 1e-9
+        ));
+        assert!(matches!(&frames[1], Frame::Result { .. }));
+        // No window known: no usage event, only the result.
+        let bare = r#"{"type":"result","is_error":false,"session_id":"s","stop_reason":"end_turn","usage":{"input_tokens":1}}"#;
+        assert_eq!(Decoder::new().decode_line(bare).len(), 1);
+    }
+
+    #[test]
+    fn fr_17_init_lists_the_connected_servers_with_their_tool_counts_and_nothing_else() {
+        let line = include_str!("../../../tests/fixtures/streams/context-turn.jsonl")
+            .lines()
+            .next()
+            .expect("init line");
+        let frames = Decoder::new().decode_line(line);
+        let Frame::Init { servers, .. } = &frames[0] else {
+            panic!("not init: {frames:?}")
+        };
+        assert_eq!(
+            servers,
+            &vec![
+                ("croft".to_owned(), "connected".to_owned(), 1),
+                ("docs".to_owned(), "needs-auth".to_owned(), 2)
+            ]
+        );
+    }
+
+    #[test]
+    fn fr_16_a_compact_boundary_line_is_not_shown_as_unsupported() {
+        let line = r#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual"}}"#;
+        assert_eq!(Decoder::new().decode_line(line), vec![Frame::Ignored]);
     }
 }
