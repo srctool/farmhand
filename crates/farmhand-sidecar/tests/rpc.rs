@@ -1192,3 +1192,127 @@ async fn fr_28_a_restored_chat_keeps_the_field_it_was_made_in_and_a_bad_field_fa
     );
     let _ = std::fs::remove_dir_all(&host.storage);
 }
+
+#[cfg(unix)]
+fn pid_alive(pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// AC-11 with the fake `claude remote-control`: Work has Remote Control on, Personal does not.
+#[tokio::test]
+async fn ac_11_remote_control_in_work_only_opens_a_work_folder_and_not_a_personal_one() {
+    let mut host = ready_recording("simple-reply", &[]).await;
+    let storage = host.storage.clone();
+    let (personal, work) = (storage.join("proj-personal"), storage.join("proj-work"));
+    let work_cfg = storage.join("claude-work");
+    for dir in [&personal, &work, &work_cfg] {
+        std::fs::create_dir_all(dir).expect("folder");
+    }
+    let saved = json!({"version": 1, "next_id": 3, "current": "p1", "profiles": [
+        {"id": "p1", "name": "Personal", "icon": "", "folder": null,
+         "folders": [personal.display().to_string()], "remote": false},
+        {"id": "p2", "name": "Work", "icon": "", "folder": work_cfg.display().to_string(),
+         "folders": [work.display().to_string()], "remote": false}]});
+    // The sidecar reads this on its first profile call.
+    std::fs::write(storage.join("profiles.json"), saved.to_string()).expect("profiles");
+    let status = host
+        .request("farmhand.remote.status", json!({}))
+        .await
+        .outcome
+        .expect("status");
+    assert_eq!(status["helperRunning"], false, "off by default (FH-11)");
+    assert!(
+        record_of(&host).iter().all(|l| !l.starts_with("remote")),
+        "nothing is started while no profile has it on (FH-12)"
+    );
+    let on = host
+        .request(
+            "farmhand.remote.set",
+            json!({"profileId": "p2", "enabled": true}),
+        )
+        .await
+        .outcome
+        .expect("set on");
+    assert_eq!(on["helperRunning"], true);
+    assert_eq!(on["profiles"][1]["folders"][0]["state"], "running");
+    assert_eq!(on["profiles"][0]["folders"][0]["state"], "off");
+    // The fake writes its record as it starts.
+    let mut started = Vec::new();
+    for _ in 0..100 {
+        started = record_of(&host)
+            .into_iter()
+            .filter(|l| l.starts_with("remote"))
+            .collect();
+        if started.iter().any(|l| l.starts_with("remote pid")) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let work_real = std::fs::canonicalize(&work)
+        .expect("canon")
+        .display()
+        .to_string();
+    let cwds: Vec<&String> = started
+        .iter()
+        .filter(|l| l.starts_with("remote cwd "))
+        .collect();
+    assert_eq!(cwds.len(), 1, "one process: {started:?}");
+    assert!(cwds[0].ends_with(&work_real) || cwds[0].ends_with(&work.display().to_string()));
+    assert!(
+        started.iter().all(|l| !l.contains("proj-personal")),
+        "the Personal folder is never opened: {started:?}"
+    );
+    assert!(
+        started
+            .iter()
+            .any(|l| l.contains(&format!("CLAUDE_CONFIG_DIR={}", work_cfg.display())))
+    );
+    // Liveness is checked with `kill -0`, which only exists on Unix; on Windows the
+    // helper's start is still covered by the cwd and config assertions above.
+    #[cfg(unix)]
+    let pid = started
+        .iter()
+        .find_map(|l| l.strip_prefix("remote pid "))
+        .expect("pid")
+        .to_owned();
+    #[cfg(unix)]
+    assert!(pid_alive(&pid));
+    // The choice is kept for the next start.
+    assert!(
+        std::fs::read_to_string(host.storage.join("profiles.json"))
+            .expect("saved")
+            .contains("\"remote\":true")
+    );
+    // Turning it off stops the helper (FH-12).
+    let off = host
+        .request(
+            "farmhand.remote.set",
+            json!({"profileId": "p2", "enabled": false}),
+        )
+        .await
+        .outcome
+        .expect("set off");
+    assert_eq!(off["helperRunning"], false);
+    #[cfg(unix)]
+    {
+        for _ in 0..100 {
+            if !pid_alive(&pid) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(!pid_alive(&pid), "the process was stopped");
+    }
+    let missing = host
+        .request(
+            "farmhand.remote.set",
+            json!({"profileId": "nope", "enabled": false}),
+        )
+        .await;
+    assert!(missing.outcome.is_err());
+    let _ = std::fs::remove_dir_all(&host.storage);
+}

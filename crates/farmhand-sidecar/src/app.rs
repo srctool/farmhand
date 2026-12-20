@@ -33,6 +33,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use crate::chat::{ChatManager, ChatSpec, Notice};
 use crate::meta::MetaStore;
 use crate::permission::{Answer, Decision, PermissionBridge, Request};
+use crate::remote::{Remote, State as RemoteState};
 use crate::wire;
 
 /// The MCP tool Claude Code asks before a tool runs (FH-2).
@@ -73,6 +74,7 @@ pub struct App {
     shared: Arc<Mutex<Shared>>,
     profiles: Mutex<ProfileSet>,
     meta: Mutex<MetaStore>,
+    remote: Mutex<Remote>,
     status: Mutex<StatusCache>,
     loaded: Mutex<bool>,
     out: UnboundedSender<Notice>,
@@ -185,6 +187,7 @@ impl App {
             shared: Arc::default(),
             profiles: Mutex::new(ProfileSet::new()),
             meta: Mutex::new(MetaStore::new()),
+            remote: Mutex::new(Remote::default()),
             status: Mutex::new(StatusCache::default()),
             loaded: Mutex::new(false),
             out,
@@ -478,6 +481,8 @@ impl App {
         }
         *lock(&self.meta) = MetaStore::load(&dir.join("sessions.json"));
         *lock(&self.loaded) = true;
+        // Remote Control that was left on comes back with the sidecar (FR-32).
+        self.reconcile_remote();
         Ok(())
     }
 
@@ -513,6 +518,72 @@ impl App {
             None => (Value::Null, Value::Null),
         };
         json!({"id": p.id, "name": p.name, "icon": p.icon, "folder": p.folder, "signedIn": signed_in, "account": account})
+    }
+
+    /// Makes the Remote Control processes match the profiles. Without `claude` there is nothing to run.
+    fn reconcile_remote(&self) {
+        let Ok(claude) = self.claude() else {
+            return;
+        };
+        let profiles = lock(&self.profiles).clone();
+        lock(&self.remote).reconcile(&claude, &profiles, &self.config.extra_env);
+    }
+
+    fn remote_json(&self) -> Value {
+        let status = lock(&self.remote).status();
+        let profiles = lock(&self.profiles).clone();
+        let running = status.iter().any(|(_, s)| *s == RemoteState::Running);
+        let rows: Vec<Value> = profiles
+            .profiles()
+            .iter()
+            .map(|p| {
+                let folders: Vec<Value> =
+                    p.folders
+                        .iter()
+                        .map(|f| {
+                            let state = status
+                                .iter()
+                                .find(|(t, _)| t.profile_id == p.id && &t.folder == f)
+                                .map_or(if p.remote { "unavailable" } else { "off" }, |(_, s)| {
+                                    match s {
+                                        RemoteState::Running => "running",
+                                        RemoteState::Exited => "exited",
+                                    }
+                                });
+                            json!({"path": f, "state": state})
+                        })
+                        .collect();
+                json!({"id": p.id, "name": p.name, "enabled": p.remote, "folders": folders})
+            })
+            .collect();
+        json!({"helperRunning": running, "profiles": rows})
+    }
+
+    /// `farmhand.remote.status`: which profiles have Remote Control on and how each folder is doing.
+    pub async fn remote_status(&self, ctx: Context, _params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        Ok(self.remote_json())
+    }
+
+    /// `farmhand.remote.set`: turns Remote Control on or off for a profile (off unless asked, FH-11).
+    pub async fn remote_set(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        let id = params["profileId"]
+            .as_str()
+            .ok_or_else(|| invalid("profileId"))?;
+        let enabled = params["enabled"]
+            .as_bool()
+            .ok_or_else(|| invalid("enabled"))?;
+        if enabled {
+            // Fails first when there is no `claude`, so the setting is not saved for nothing.
+            self.claude()?;
+        }
+        lock(&self.profiles)
+            .set_remote(id, enabled)
+            .map_err(Self::profile_err)?;
+        self.persist(&ctx).await;
+        self.reconcile_remote();
+        Ok(self.remote_json())
     }
 
     fn profile_err(e: ProfileError) -> RpcError {
@@ -558,6 +629,7 @@ impl App {
         lock(&self.profiles).remove(id).map_err(Self::profile_err)?;
         lock(&self.status).forget(id);
         self.persist(&ctx).await;
+        self.reconcile_remote();
         Ok(json!({}))
     }
 
@@ -903,6 +975,8 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     route!("farmhand.profiles.remove", profiles_remove);
     route!("farmhand.profiles.switch", profiles_switch);
     route!("farmhand.profiles.status", profiles_status);
+    route!("farmhand.remote.status", remote_status);
+    route!("farmhand.remote.set", remote_set);
     route!("farmhand.sessions.list", sessions_list);
     route!("farmhand.sessions.get", sessions_get);
     route!("farmhand.sessions.rename", sessions_rename);

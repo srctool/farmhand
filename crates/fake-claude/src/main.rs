@@ -47,6 +47,9 @@ fn run(opts: &Options, claude_args: &[String]) -> io::Result<()> {
     {
         return auth_status(&mut out);
     }
+    if claude_args.first().map(String::as_str) == Some("remote-control") {
+        return remote_control(opts, claude_args);
+    }
     if opts.echo {
         return echo(io::stdin().lock(), &mut out);
     }
@@ -126,5 +129,30 @@ fn auth_status(out: &mut impl Write) -> io::Result<()> {
         None => Err(io::Error::other(
             "no fake-auth.json and no FARMHAND_FAKE_AUTH",
         )),
+    }
+}
+
+/// `claude remote-control`: records how it was started (argv, config folder, working folder, pid),
+/// then stays up until it is killed, like the real one. Never talks to a network.
+fn remote_control(opts: &Options, claude_args: &[String]) -> io::Result<()> {
+    if let Some(path) = &opts.record {
+        let mut f = OpenOptions::new().create(true).append(true).open(path)?;
+        writeln!(f, "remote argv {}", claude_args.join(" "))?;
+        writeln!(
+            f,
+            "remote env CLAUDE_CONFIG_DIR={}",
+            std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_else(|_| "UNSET".to_owned())
+        )?;
+        writeln!(
+            f,
+            "remote cwd {}",
+            std::env::current_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        )?;
+        writeln!(f, "remote pid {}", std::process::id())?;
+    }
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(3600));
     }
 }
