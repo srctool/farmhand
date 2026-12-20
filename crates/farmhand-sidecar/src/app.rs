@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 use srctool_sprout::{Context, Sprout};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::chat::{ChatManager, ChatSpec, Notice};
+use crate::chat::{ChatManager, ChatSpec, ChatState, Notice};
 use crate::meta::MetaStore;
 use crate::permission::{Answer, Decision, PermissionBridge, Request};
 use crate::remote::{Remote, State as RemoteState};
@@ -68,6 +68,19 @@ struct Shared {
     context: HashMap<String, (u64, u64)>,
     servers: HashMap<String, Vec<(String, String, u32)>>,
     outputs: HashMap<String, Outputs>,
+    /// Per chat with a live process: running or waiting for the user (FR-14). A chat that went idle
+    /// or exited has no entry.
+    live: HashMap<String, ChatState>,
+}
+
+impl Shared {
+    /// How many chats wait for the user: the number the dock badge shows.
+    fn waiting(&self) -> usize {
+        self.live
+            .values()
+            .filter(|s| **s == ChatState::Waiting)
+            .count()
+    }
 }
 
 pub struct App {
@@ -121,6 +134,13 @@ fn spawn_pump(rx: Receiver<Notice>, shared: Arc<Mutex<Shared>>, out: UnboundedSe
                     lock(&shared)
                         .context
                         .insert(chat_id.clone(), (*used, *window));
+                }
+                Notice::State { chat_id, state, .. } => {
+                    let mut s = lock(&shared);
+                    match state {
+                        ChatState::Idle | ChatState::Exited => s.live.remove(chat_id),
+                        other => s.live.insert(chat_id.clone(), *other),
+                    };
                 }
                 Notice::Servers { chat_id, servers } => {
                     lock(&shared)
@@ -212,11 +232,26 @@ impl App {
             return;
         };
         let client = ctx.client.clone();
+        let shared = self.shared.clone();
         tokio::spawn(async move {
+            let mut badge = 0;
             while let Some(notice) = rx.recv().await {
                 let Some((topic, payload)) = wire::notice(&notice) else {
                     continue;
                 };
+                // The dock badge counts the chats that wait for the user (FR-14); sent when it changes.
+                if matches!(notice, Notice::State { .. }) {
+                    let waiting = lock(&shared).waiting();
+                    if waiting != badge {
+                        badge = waiting;
+                        let params = if waiting == 0 {
+                            json!({})
+                        } else {
+                            json!({"count": waiting})
+                        };
+                        let _: Result<Value, _> = client.call("ui.badge", &params).await;
+                    }
+                }
                 // A view that is not there yet is not an error; the host drops what nobody listens to.
                 let _: Result<Value, _> = client
                     .call(
@@ -835,6 +870,7 @@ impl App {
         let store_ref = &store;
         let mut budget = self.config.text_search_budget.unwrap_or(TEXT_SEARCH_BUDGET);
         let mut partial = false;
+        let live = lock(&self.shared).live.clone();
         let rows: Vec<Value> = listed
             .into_iter()
             // A session archived in Claude desktop is in the Archived section, not here.
@@ -860,7 +896,10 @@ impl App {
             })
             .map(|s| {
                 let state = match active.iter().find(|c| c.session_id == s.info.id) {
-                    Some(c) if c.running => "running",
+                    Some(c) if c.running => match live.get(&c.chat_id) {
+                        Some(ChatState::Waiting) => "waiting",
+                        _ => "running",
+                    },
                     _ => "idle",
                 };
                 json!({"id": s.info.id, "title": s.title, "pinned": s.pinned,
@@ -1016,6 +1055,26 @@ impl App {
         }
     }
 
+    /// `farmhand.chat.running`: the chats that have a process, with whether each waits for the user
+    /// (FR-14). The session list uses it to mark rows after a `farmhand.chat.state` event.
+    pub async fn chat_running(&self, _ctx: Context, _params: Value) -> Result<Value, RpcError> {
+        let live = lock(&self.shared).live.clone();
+        let chats: Vec<Value> = lock(&self.manager)
+            .as_ref()
+            .map(ChatManager::infos)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| c.running)
+            .map(|c| {
+                let waiting = live.get(&c.chat_id) == Some(&ChatState::Waiting);
+                json!({"chatId": c.chat_id, "sessionId": c.session_id, "profileId": c.profile_id,
+                       "state": if waiting { "waiting" } else { "running" }})
+            })
+            .collect();
+        let waiting = chats.iter().filter(|c| c["state"] == "waiting").count();
+        Ok(json!({"chats": chats, "waiting": waiting}))
+    }
+
     pub async fn chat_stop(&self, _ctx: Context, params: Value) -> Result<Value, RpcError> {
         let chat = params["chatId"].as_str().ok_or_else(|| invalid("chatId"))?;
         // Deny first: a request waiting on the user must not keep the process alive.
@@ -1128,6 +1187,7 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     route!("farmhand.chat.start", chat_start);
     route!("farmhand.chat.send", chat_send);
     route!("farmhand.chat.stop", chat_stop);
+    route!("farmhand.chat.running", chat_running);
     route!("farmhand.chat.context", chat_context);
     route!("farmhand.chat.compact", chat_compact);
     route!("farmhand.chat.outputs", chat_outputs);

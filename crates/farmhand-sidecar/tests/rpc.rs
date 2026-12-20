@@ -70,6 +70,11 @@ impl Host {
             Message::Request(r) => {
                 let params = r.params.clone().unwrap_or(Value::Null);
                 let result = match r.method.as_str() {
+                    // Recorded under the method name, so a test can wait for it.
+                    "ui.badge" => {
+                        self.published.push((r.method.clone(), params.clone()));
+                        Value::Null
+                    }
                     "events.publish" => {
                         self.published.push((
                             params["topic"].as_str().unwrap_or("").to_owned(),
@@ -1562,5 +1567,68 @@ async fn fr_11_a_search_stops_reading_chat_text_at_its_budget_and_says_so() {
         "the oldest was past the budget: {ids:?}"
     );
     assert_eq!(r["partial"], true);
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+#[tokio::test]
+async fn fr_14_two_chats_run_at_once_the_one_that_waits_is_marked_and_the_dock_badge_counts_it() {
+    let mut host = ready(
+        "permission-ask",
+        &[
+            ("FARMHAND_FAKE_HOLD", "1"),
+            ("FARMHAND_FAKE_INTERRUPT_OK", "1"),
+        ],
+    )
+    .await;
+    for _ in 0..2 {
+        host.request("farmhand.chat.start", start_params(&std::env::temp_dir()))
+            .await
+            .outcome
+            .expect("start");
+    }
+    let running = host
+        .request("farmhand.chat.running", json!({}))
+        .await
+        .outcome
+        .expect("running");
+    assert_eq!(running["chats"].as_array().map(Vec::len), Some(2));
+    assert_eq!(running["waiting"], 0);
+    // One of them asks for a tool.
+    let call = host
+        .start_request("mcp.call", json!({"tool": "farmhand_permission", "input": {"tool_name": "Bash", "input": {"command": "touch x"}, "tool_use_id": "toolu_touch"}}))
+        .await;
+    let event = host
+        .until(|t, v| t == "farmhand.chat.event" && v["event"]["kind"] == "permission")
+        .await;
+    let waiting_chat = event["chatId"].as_str().expect("chat").to_owned();
+    let badge = host.until(|t, v| t == "ui.badge" && v["count"] == 1).await;
+    assert_eq!(badge["count"], 1);
+    let running = host
+        .request("farmhand.chat.running", json!({}))
+        .await
+        .outcome
+        .expect("running");
+    assert_eq!(running["waiting"], 1);
+    let states: Vec<(&str, &str)> = running["chats"]
+        .as_array()
+        .expect("chats")
+        .iter()
+        .map(|c| (c["chatId"].as_str().unwrap(), c["state"].as_str().unwrap()))
+        .collect();
+    assert!(states.contains(&(waiting_chat.as_str(), "waiting")));
+    assert_eq!(states.iter().filter(|(_, s)| *s == "running").count(), 1);
+    // Answering clears the badge: the host is told with no count.
+    host.published.clear();
+    let request_id = event["event"]["requestId"].as_str().unwrap().to_owned();
+    host.request(
+        "farmhand.chat.permission",
+        json!({"chatId": waiting_chat, "requestId": request_id, "answer": "allowOnce"}),
+    )
+    .await
+    .outcome
+    .expect("answer");
+    host.until(|t, v| t == "ui.badge" && v.get("count").is_none())
+        .await;
+    host.response(&call).await.outcome.expect("mcp.call");
     let _ = std::fs::remove_dir_all(&host.storage);
 }
