@@ -1193,6 +1193,7 @@ async fn fr_28_a_restored_chat_keeps_the_field_it_was_made_in_and_a_bad_field_fa
     let _ = std::fs::remove_dir_all(&host.storage);
 }
 
+#[cfg(unix)]
 fn pid_alive(pid: &str) -> bool {
     std::process::Command::new("kill")
         .args(["-0", pid])
@@ -1270,11 +1271,15 @@ async fn ac_11_remote_control_in_work_only_opens_a_work_folder_and_not_a_persona
             .iter()
             .any(|l| l.contains(&format!("CLAUDE_CONFIG_DIR={}", work_cfg.display())))
     );
+    // Liveness is checked with `kill -0`, which only exists on Unix; on Windows the
+    // helper's start is still covered by the cwd and config assertions above.
+    #[cfg(unix)]
     let pid = started
         .iter()
         .find_map(|l| l.strip_prefix("remote pid "))
         .expect("pid")
         .to_owned();
+    #[cfg(unix)]
     assert!(pid_alive(&pid));
     // The choice is kept for the next start.
     assert!(
@@ -1292,13 +1297,16 @@ async fn ac_11_remote_control_in_work_only_opens_a_work_folder_and_not_a_persona
         .outcome
         .expect("set off");
     assert_eq!(off["helperRunning"], false);
-    for _ in 0..100 {
-        if !pid_alive(&pid) {
-            break;
+    #[cfg(unix)]
+    {
+        for _ in 0..100 {
+            if !pid_alive(&pid) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!pid_alive(&pid), "the process was stopped");
     }
-    assert!(!pid_alive(&pid), "the process was stopped");
     let missing = host
         .request(
             "farmhand.remote.set",
