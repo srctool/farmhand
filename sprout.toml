@@ -2,7 +2,7 @@
 id = "srctool.farmhand"
 name = "Farmhand"
 version = "0.0.0"
-api = "^0.1"
+api = "^0.6"
 license = "MPL-2.0"
 icon = "icon.svg"
 
@@ -11,12 +11,13 @@ source = "github:srctool/farmhand"
 
 [sidecar]
 command = "bin/farmhand-sidecar"
-keepAlive = "while-running"     # stays live while any chat runs
+keepAlive = true                # Croft keeps the sidecar running
 
 [[parts]]
 id = "chat"
 required = true
 memory = { views = "60MB", sidecar = "30MB" }
+permissions = { process = ["claude"], fs = { read = ["project", "~/.claude*", "~/Library/Application Support/Claude/claude-code-sessions"] } }
 
 [[parts]]
 id = "session-panel"
@@ -26,11 +27,6 @@ id = "profiles"
 
 [interfaces]
 recommends = ["scm", "terminal", "devices"]
-
-[permissions]
-process = ["claude"]
-fs = ["project:read", "path:~/.claude*:read", "path:~/Library/Application Support/Claude/claude-code-sessions:read"]
-env = ["CLAUDE_CONFIG_DIR"]
 
 # Commands, the profile switcher and the Farmhand menu (Croft ADR-50, ADR-51; keys: docs/design/04).
 # The same list is `COMMANDS` in views/shared/src/commands.ts; a test keeps the two equal.

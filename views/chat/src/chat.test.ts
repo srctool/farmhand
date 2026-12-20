@@ -7,7 +7,15 @@ import { type ChatEvent, type ChatHost, ErrorCodes } from "@srctool/farmhand-pro
 import { ChatController } from "./controller.js";
 import { findMatches, step } from "./find.js";
 import { renderMarkdown } from "./markdown.js";
-import { buildMessage, insertMention, keyAction, mentionQuery, resumeCommand } from "./prompt.js";
+import {
+  buildMessage,
+  insertMention,
+  keyAction,
+  matchCommands,
+  mentionQuery,
+  resumeCommand,
+  slashQuery,
+} from "./prompt.js";
 import { folderName, render } from "./render.js";
 import { pendingPermission, replay } from "./transcript.js";
 
@@ -407,4 +415,167 @@ test("FR-11 ⌘F opens the find bar, typing marks the hits, and Esc closes it", 
   c.closeFind();
   assert.doesNotMatch(render(c.state), /class="find"|find-hit/);
   assert.equal(c.state.find.query, "nothing", "reopening keeps the last words");
+});
+
+// FR-12: attachments and the / list.
+test("FR-12 an image alone is a message, and attachments go out with it", () => {
+  const image = { kind: "image" as const, path: "/s/a.png" };
+  assert.equal(buildMessage("  ", new Set()), null);
+  assert.deepEqual(buildMessage("", new Set(), [image])?.attachments, [image]);
+  assert.equal(buildMessage("look", new Set(), [image])?.text, "look");
+});
+
+test("FR-12 a pasted image is saved by the sidecar, shows as a chip, goes with the message and can be removed", async () => {
+  const { host, calls } = fakeHost();
+  const attach: ChatHost = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      if (method === "farmhand.chat.attach") return { path: "/s/attachments/p.png" } as T;
+      return host.call<T>(method, params);
+    },
+  };
+  const c = new ChatController({ host: attach, ...OPTS });
+  await c.attachImage("QUJD");
+  const html = render(c.state);
+  assert.match(html, /class="chip attachment" data-kind="image">p\.png/);
+  assert.match(html, /data-action="send"[^>]*>Send/);
+  assert.doesNotMatch(
+    html.match(/<button data-action="send"[^>]*>/)?.[0] ?? "",
+    /disabled/,
+    "send is enabled with an image alone",
+  );
+  c.attachFile("/p/notes.md");
+  c.removeAttachment(1);
+  assert.equal(c.state.attachments?.length, 1);
+  c.setDraft("what is this");
+  await c.send();
+  const sent = calls.find(([m]) => m === "farmhand.chat.start")?.[1] as {
+    message: { attachments: unknown[] };
+  };
+  assert.deepEqual(sent.message.attachments, [{ kind: "image", path: "/s/attachments/p.png" }]);
+  assert.deepEqual(c.state.attachments, [], "sent: the chips are gone");
+});
+
+test("FR-12 a refused image shows why, and a refused send keeps the image", async () => {
+  const refuse: ChatHost = {
+    async call<T>(method: string): Promise<T> {
+      if (method === "farmhand.chat.attach")
+        throw {
+          message: "the image is larger than 5 MB",
+          data: { code: ErrorCodes.messageUnsupported },
+        };
+      throw {
+        message: "could not read the image a.png",
+        data: { code: ErrorCodes.messageUnsupported },
+      };
+    },
+  };
+  const c = new ChatController({ host: refuse, ...OPTS });
+  await c.attachImage("QUJD");
+  assert.match(render(c.state), /role="alert">the image is larger than 5 MB/);
+  c.attachFile("/p/a.png");
+  c.setDraft("hi");
+  await c.send();
+  assert.equal(c.state.draft, "hi");
+  assert.equal(c.state.attachments?.length, 1, "kept so nothing is lost");
+  assert.match(render(c.state), /could not read the image a\.png/);
+});
+
+test("FR-12 / at the start of the prompt opens the command list, filtered as you type", async () => {
+  assert.equal(slashQuery("/re", 3), "re");
+  assert.equal(slashQuery("/", 1), "");
+  assert.equal(slashQuery("look /re", 8), null, "only at the start");
+  assert.equal(slashQuery("/review now", 11), null, "the word is done");
+  const all = [
+    { name: "compact", source: "claude" as const },
+    { name: "review", source: "claude" as const },
+    { name: "pr-review", source: "project" as const, kind: "skill" as const },
+  ];
+  assert.deepEqual(
+    matchCommands(all, "rev").map((c) => c.name),
+    ["review", "pr-review"],
+  );
+  assert.equal(matchCommands(all, "").length, 3);
+  const { host } = fakeHost();
+  const list: ChatHost = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      if (method === "farmhand.chat.commands") return { commands: all } as T;
+      return host.call<T>(method, params);
+    },
+  };
+  const c = new ChatController({ host: list, ...OPTS });
+  await c.loadCommands();
+  c.setDraft("/rev");
+  const html = render(c.state);
+  assert.match(html, /role="listbox"/);
+  assert.match(
+    html,
+    /<strong>\/review<\/strong>.*<strong>\/pr-review<\/strong> <span class="chip">skill/s,
+  );
+  assert.doesNotMatch(html, /\/compact/);
+  c.pickCommand("review");
+  assert.equal(c.state.draft, "/review ");
+  assert.doesNotMatch(render(c.state), /role="listbox"/);
+});
+
+// FR-37 / AC-13: re-sign-in per profile.
+const SIGNED_OUT = { message: "Work isn't signed in", data: { code: ErrorCodes.signedOut } };
+
+test("AC-13 a signed-out profile pauses the chat, Sign in again runs the login, and the message goes out when it is done", async () => {
+  let refuse = true;
+  const calls: Array<[string, unknown]> = [];
+  const host: ChatHost = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      calls.push([method, params]);
+      if (method === "farmhand.chat.start" && refuse) throw SIGNED_OUT;
+      if (method === "farmhand.chat.start") return { chatId: "c1", sessionId: "s1" } as T;
+      return {} as T;
+    },
+  };
+  const c = new ChatController({ host, ...OPTS });
+  c.setDraft("fix the build");
+  await c.send();
+  // Paused, not lost: the words are still in the box, with the sign-in choices.
+  assert.equal(c.state.draft, "fix the build");
+  const paused = render(c.state);
+  assert.match(paused, /isn't signed in/);
+  assert.match(paused, /data-action="sign-in-again"/);
+  await c.signInAgain();
+  assert.equal(calls.at(-1)?.[0], "farmhand.profiles.signIn");
+  assert.deepEqual(calls.at(-1)?.[1], { id: "personal" });
+  assert.match(render(c.state), /Waiting for the sign-in in your browser/);
+  // Another profile signing in changes nothing here.
+  await c.onProfileStatus({ profileId: "other", signedIn: true });
+  assert.equal(c.state.blocker?.code, ErrorCodes.signedOut);
+  // This profile is signed in again: the pause ends and the message is sent once, with no restart.
+  refuse = false;
+  await c.onProfileStatus({ profileId: "personal", signedIn: true });
+  assert.equal(c.state.blocker, null);
+  assert.equal(c.state.draft, "");
+  assert.equal(c.chatId, "c1");
+  assert.equal(calls.filter(([m]) => m === "farmhand.chat.start").length, 2);
+});
+
+test("AC-13 a turn that fails for want of a sign-in is sent again after the sign-in, once", async () => {
+  const { host, calls } = fakeHost();
+  const c = new ChatController({ host, ...OPTS });
+  c.setDraft("write the tests");
+  await c.send();
+  await c.onProfileStatus({ profileId: "personal", signedIn: false });
+  assert.equal(c.state.blocker?.code, ErrorCodes.signedOut);
+  await c.onProfileStatus({ profileId: "personal", signedIn: true });
+  await c.onProfileStatus({ profileId: "personal", signedIn: true });
+  const sends = calls.filter(([m]) => m === "farmhand.chat.send");
+  assert.equal(sends.length, 1, "sent again once, not on every status event");
+  const sent = sends[0]?.[1] as { message: { text: string } } | undefined;
+  assert.equal(sent?.message.text, "write the tests");
+});
+
+test("AC-13 a sign-in that does not finish says so and offers another try", async () => {
+  const { host } = fakeHost();
+  const c = new ChatController({ host, ...OPTS });
+  await c.onProfileStatus({ profileId: "personal", signedIn: false });
+  await c.onProfileStatus({ profileId: "personal", signedIn: false, signInFailed: true });
+  const html = render(c.state);
+  assert.match(html, /The sign-in did not finish/);
+  assert.doesNotMatch(html, /sign-in-again"[^>]*disabled/);
 });

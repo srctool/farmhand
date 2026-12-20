@@ -12,6 +12,10 @@ export interface Profile {
   folder: string | null;
   signedIn: boolean | null;
   account: string | null;
+  /** A Mac notification when a chat of this profile waits for you (FR-35); set with `profiles.update`. */
+  notify: boolean;
+  /** Its waiting chats count in the dock badge (FR-35). */
+  badge: boolean;
 }
 
 export interface ProfilesList {

@@ -30,7 +30,8 @@ use serde_json::{Value, json};
 use srctool_sprout::{Context, Sprout};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::chat::{ChatManager, ChatSpec, Notice};
+use crate::chat::{ChatManager, ChatSpec, ChatState, Notice};
+use crate::login::{Ended, Logins};
 use crate::meta::MetaStore;
 use crate::permission::{Answer, Decision, PermissionBridge, Request};
 use crate::remote::{Remote, State as RemoteState};
@@ -61,6 +62,9 @@ pub struct Config {
     pub home: Option<PathBuf>,
     /// How many bytes of chat text one list search reads (`None`: 128 MiB).
     pub text_search_budget: Option<u64>,
+    /// How often "Sign in again" looks at its login and how long it waits (`None`: 1 s, 10 min).
+    pub login_poll: Option<Duration>,
+    pub login_wait: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -71,6 +75,64 @@ struct Shared {
     context: HashMap<String, (u64, u64)>,
     servers: HashMap<String, Vec<(String, String, u32)>>,
     outputs: HashMap<String, Outputs>,
+    /// Per chat: the `/` list its Claude Code reported.
+    commands: HashMap<String, Vec<String>>,
+    /// Per chat with a live process: running or waiting for the user (FR-14). A chat that went idle
+    /// or exited has no entry.
+    live: HashMap<String, ChatState>,
+    /// Per chat: the profile it belongs to, set when the chat is made.
+    chat_profile: HashMap<String, Option<String>>,
+    /// Per profile id: its name and whether it notifies and badges (FH-18). Copied from the
+    /// profiles whenever they change, so the notice path never waits on the profiles' lock.
+    alerts: HashMap<String, Alerts>,
+    /// The number the dock badge was last set to.
+    badge: usize,
+}
+
+#[derive(Debug, Clone)]
+struct Alerts {
+    name: String,
+    notify: bool,
+    badge: bool,
+}
+
+impl Shared {
+    /// Whether a chat's profile has the alert on. A chat with no known profile alerts: a missing
+    /// setting must never hide a chat that waits.
+    fn alerts_on(&self, chat: &str, pick: impl Fn(&Alerts) -> bool) -> bool {
+        self.chat_profile
+            .get(chat)
+            .and_then(Option::as_ref)
+            .and_then(|p| self.alerts.get(p))
+            .is_none_or(pick)
+    }
+
+    /// How many chats wait for the user and count in the dock badge (FR-14, FH-18).
+    fn waiting(&self) -> usize {
+        self.live
+            .iter()
+            .filter(|(chat, s)| **s == ChatState::Waiting && self.alerts_on(chat, |a| a.badge))
+            .count()
+    }
+}
+
+/// Sets the dock badge to the number of chats that wait, when it differs from what it was.
+async fn update_badge(shared: &Mutex<Shared>, client: &srctool_sprout::Client) {
+    let (waiting, changed) = {
+        let mut s = lock(shared);
+        let waiting = s.waiting();
+        let changed = waiting != s.badge;
+        s.badge = waiting;
+        (waiting, changed)
+    };
+    if changed {
+        let params = if waiting == 0 {
+            json!({})
+        } else {
+            json!({"count": waiting})
+        };
+        let _: Result<Value, _> = client.call("ui.badge", &params).await;
+    }
 }
 
 pub struct App {
@@ -85,7 +147,8 @@ pub struct App {
     switcher_sent: Mutex<bool>,
     /// Claude desktop's archived records, read at most every 30 seconds (FR-36).
     desktop: Mutex<Option<(u64, Vec<DesktopArchived>)>>,
-    status: Mutex<StatusCache>,
+    status: Arc<Mutex<StatusCache>>,
+    logins: Arc<Mutex<Logins>>,
     loaded: Mutex<bool>,
     out: UnboundedSender<Notice>,
     forward: Mutex<Option<UnboundedReceiver<Notice>>>,
@@ -126,6 +189,27 @@ fn spawn_pump(rx: Receiver<Notice>, shared: Arc<Mutex<Shared>>, out: UnboundedSe
                     lock(&shared)
                         .context
                         .insert(chat_id.clone(), (*used, *window));
+                }
+                Notice::State { chat_id, state, .. } => {
+                    let mut s = lock(&shared);
+                    let before = match state {
+                        ChatState::Idle | ChatState::Exited => s.live.remove(chat_id),
+                        other => s.live.insert(chat_id.clone(), *other),
+                    };
+                    // Only the step into waiting alerts; a second approval while waiting does not.
+                    if *state == ChatState::Waiting && before != Some(ChatState::Waiting) {
+                        let profile_id = s.chat_profile.get(chat_id).cloned().flatten();
+                        drop(s);
+                        let _ = out.send(Notice::Alert {
+                            chat_id: chat_id.clone(),
+                            profile_id,
+                        });
+                    }
+                }
+                Notice::Commands { chat_id, commands } => {
+                    lock(&shared)
+                        .commands
+                        .insert(chat_id.clone(), commands.clone());
                 }
                 Notice::Servers { chat_id, servers } => {
                     lock(&shared)
@@ -203,7 +287,8 @@ impl App {
             remote: Mutex::new(Remote::default()),
             switcher_sent: Mutex::new(false),
             desktop: Mutex::new(None),
-            status: Mutex::new(StatusCache::default()),
+            status: Arc::default(),
+            logins: Arc::default(),
             loaded: Mutex::new(false),
             out,
             forward: Mutex::new(Some(forward)),
@@ -218,11 +303,59 @@ impl App {
             return;
         };
         let client = ctx.client.clone();
+        let shared = self.shared.clone();
+        let status = self.status.clone();
         tokio::spawn(async move {
             while let Some(notice) = rx.recv().await {
+                // A chat began to wait: a Mac notification, if its profile has that on (FH-18).
+                if let Notice::Alert { chat_id, .. } = &notice {
+                    let title = {
+                        let s = lock(&shared);
+                        s.alerts_on(chat_id, |a| a.notify).then(|| {
+                            s.chat_profile
+                                .get(chat_id)
+                                .and_then(Option::as_ref)
+                                .and_then(|p| s.alerts.get(p))
+                                .map_or_else(
+                                    || "Farmhand".to_owned(),
+                                    |a| format!("Farmhand · {}", a.name),
+                                )
+                        })
+                    };
+                    if let Some(title) = title {
+                        // Words only: no tool, command or file name reaches a lock screen.
+                        let _: Result<Value, _> = client
+                            .call(
+                                "ui.notify",
+                                &json!({"level": "info", "title": title,
+                                        "message": "A chat is waiting for your approval."}),
+                            )
+                            .await;
+                    }
+                }
+                // A real chat that could not authenticate outranks `auth status` (M0-4): the
+                // profile is signed out until Claude Code says otherwise (FR-37).
+                if let Notice::AuthFailed {
+                    profile_id: Some(profile),
+                    ..
+                } = &notice
+                {
+                    lock(&status).mark_signed_out(profile, now_secs());
+                    let _: Result<Value, _> = client
+                        .call(
+                            "events.publish",
+                            &json!({"topic": "farmhand.profile.status",
+                                    "payload": {"profileId": profile, "signedIn": false}}),
+                        )
+                        .await;
+                }
                 let Some((topic, payload)) = wire::notice(&notice) else {
                     continue;
                 };
+                // The dock badge counts the chats that wait for the user (FR-14, FH-18).
+                if matches!(notice, Notice::State { .. }) {
+                    update_badge(&shared, &client).await;
+                }
                 // A view that is not there yet is not an error; the host drops what nobody listens to.
                 let _: Result<Value, _> = client
                     .call(
@@ -351,7 +484,7 @@ impl App {
     pub async fn chat_start(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
         self.ensure_forwarder(&ctx);
         let message = wire::user_message(&params["message"])
-            .map_err(|e| rpc_error("farmhand-chat-message-unsupported", format!("{e:?}")))?;
+            .map_err(|e| rpc_error("farmhand-chat-message-unsupported", e.to_string()))?;
         let claude = self.claude()?;
         let key = format!(
             "start-{}",
@@ -360,6 +493,8 @@ impl App {
                 .map_or(0, |d| d.as_nanos())
         );
         let spec = self.spec(&ctx, &params, &key, None).await?;
+        let profile_of_spec = spec.profile_id.clone();
+        self.ensure_signed_in(spec.profile_id.as_deref())?;
         let (chat, session) = {
             let mut guard = self.manager(claude);
             let manager = guard.as_mut().ok_or_else(|| invalid("manager"))?;
@@ -368,6 +503,9 @@ impl App {
                 .map_err(|e| rpc_error(e.code(), e.to_string()))?
         };
         self.bridge.chat_started(&chat);
+        lock(&self.shared)
+            .chat_profile
+            .insert(chat.clone(), profile_of_spec);
         if let Some(parent) = params["parentId"].as_str().filter(|p| safe_id(p)) {
             lock(&self.meta).set_parent(&session, Some(parent));
             self.persist(&ctx).await;
@@ -380,12 +518,17 @@ impl App {
     pub async fn chat_send(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
         self.ensure_forwarder(&ctx);
         let message = wire::user_message(&params["message"])
-            .map_err(|e| rpc_error("farmhand-chat-message-unsupported", format!("{e:?}")))?;
+            .map_err(|e| rpc_error("farmhand-chat-message-unsupported", e.to_string()))?;
         let chat = match (params["chatId"].as_str(), params["sessionId"].as_str()) {
             (Some(chat), _) => chat.to_owned(),
             (None, Some(session)) => self.chat_for_session(&ctx, &params, session, None).await?,
             (None, None) => return Err(invalid("chatId or sessionId")),
         };
+        let profile = lock(&self.manager)
+            .as_ref()
+            .and_then(|m| m.infos().into_iter().find(|c| c.chat_id == chat))
+            .and_then(|c| c.profile_id);
+        self.ensure_signed_in(profile.as_deref())?;
         self.bridge.chat_started(&chat);
         let mut guard = lock(&self.manager);
         let manager = guard
@@ -417,9 +560,14 @@ impl App {
         let spec = self
             .spec(ctx, params, &format!("open-{session}"), pinned_field)
             .await?;
+        let profile = spec.profile_id.clone();
         let mut guard = self.manager(claude);
         let manager = guard.as_mut().ok_or_else(|| invalid("manager"))?;
-        Ok(manager.open(spec, session))
+        let chat = manager.open(spec, session);
+        lock(&self.shared)
+            .chat_profile
+            .insert(chat.clone(), profile);
+        Ok(chat)
     }
 
     /// `lifecycle.saveState`: which chats there are, so a restored Farmhand can attach them again.
@@ -496,6 +644,7 @@ impl App {
         }
         *lock(&self.meta) = MetaStore::load(&dir.join("sessions.json"));
         *lock(&self.loaded) = true;
+        self.sync_alerts(ctx);
         // Remote Control that was left on comes back with the sidecar (FR-32).
         self.reconcile_remote();
         Ok(())
@@ -504,6 +653,7 @@ impl App {
     /// Saves both. A failure is not fatal for the call that changed something: the change holds in
     /// memory and the next save retries. Nothing is written inside a profile folder.
     async fn persist(&self, ctx: &Context) {
+        self.sync_alerts(ctx);
         let Ok(dir) = self.storage(ctx).await else {
             return;
         };
@@ -522,6 +672,29 @@ impl App {
         let _ = lock(&self.meta).save(&dir.join("sessions.json"), &refs);
     }
 
+    /// Copies each profile's name and alert settings where the notice path reads them, and sets the
+    /// dock badge again: turning a profile's badge off must clear it at once.
+    fn sync_alerts(&self, ctx: &Context) {
+        let alerts = lock(&self.profiles)
+            .profiles()
+            .iter()
+            .map(|p| {
+                (
+                    p.id.clone(),
+                    Alerts {
+                        name: p.name.clone(),
+                        notify: p.notify,
+                        badge: p.badge,
+                    },
+                )
+            })
+            .collect();
+        lock(&self.shared).alerts = alerts;
+        let shared = self.shared.clone();
+        let client = ctx.client.clone();
+        tokio::spawn(async move { update_badge(&shared, &client).await });
+    }
+
     fn profile_json(&self, p: &Profile) -> Value {
         let status =
             lock(&self.status).get(p, now_secs(), |_| Err(std::io::Error::other("not asked")));
@@ -532,7 +705,8 @@ impl App {
             Some(SignIn::SignedOut) => (json!(false), Value::Null),
             None => (Value::Null, Value::Null),
         };
-        json!({"id": p.id, "name": p.name, "icon": p.icon, "folder": p.folder, "signedIn": signed_in, "account": account})
+        json!({"id": p.id, "name": p.name, "icon": p.icon, "folder": p.folder, "signedIn": signed_in, "account": account,
+               "notify": p.notify, "badge": p.badge})
     }
 
     /// Makes the Remote Control processes match the profiles. Without `claude` there is nothing to run.
@@ -711,6 +885,11 @@ impl App {
             .update(id, params["name"].as_str(), params["icon"].as_str())
             .map_err(Self::profile_err)?
             .clone();
+        // The waiting alerts (FH-18): each is its own switch, and a missing one stays as it was.
+        lock(&self.profiles)
+            .set_alerts(id, params["notify"].as_bool(), params["badge"].as_bool())
+            .map_err(Self::profile_err)?;
+        let profile = lock(&self.profiles).get(id).cloned().unwrap_or(profile);
         self.persist(&ctx).await;
         self.sync_switcher(&ctx);
         Ok(json!({"profile": self.profile_json(&profile)}))
@@ -738,6 +917,102 @@ impl App {
         self.persist(&ctx).await;
         self.sync_switcher(&ctx);
         Ok(json!({"current": current}))
+    }
+
+    /// Refuses to start or continue a chat on a profile that is signed out (FR-37). The chat is not
+    /// lost: its messages are in Claude Code's store and the view keeps the draft. A mark left by a
+    /// failed chat is checked again first, so signing in from a terminal needs no Farmhand step.
+    fn ensure_signed_in(&self, profile_id: Option<&str>) -> Result<(), RpcError> {
+        let Some(profile) = profile_id.and_then(|id| lock(&self.profiles).get(id).cloned()) else {
+            return Ok(());
+        };
+        let marked = lock(&self.status)
+            .peek(&profile.id)
+            .is_some_and(|s| s.sign_in == SignIn::SignedOut);
+        if !marked {
+            return Ok(());
+        }
+        let claude = self.claude()?;
+        let mut cache = lock(&self.status);
+        cache.forget(&profile.id);
+        let now = now_secs();
+        let status = cache.get(&profile, now, |cfg| run_auth_status(&claude, cfg));
+        match status.map(|s| s.sign_in) {
+            Some(SignIn::SignedOut) => {
+                // Keep the mark, so the next check of the list still shows "Signed out".
+                cache.mark_signed_out(&profile.id, now);
+                Err(rpc_error(
+                    "farmhand-claude-auth-signedOut",
+                    format!("{} isn't signed in", profile.name),
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// `farmhand.profiles.signIn`: runs Claude Code's own login for the profile (FR-37, FH-19), then
+    /// watches it. The answer comes at once (`started`); the result is the event
+    /// `farmhand.profile.status` with `signedIn` true, or `signInFailed` true.
+    pub async fn profiles_sign_in(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        let id = params["id"]
+            .as_str()
+            .ok_or_else(|| invalid("id"))?
+            .to_owned();
+        let profile = lock(&self.profiles).get(&id).cloned().ok_or_else(|| {
+            rpc_error("farmhand-profile-find-notFound", format!("no profile {id}"))
+        })?;
+        let claude = self.claude()?;
+        let started = lock(&self.logins)
+            .start(&id, &claude, &profile.config_dir(), &self.config.extra_env)
+            .map_err(|e| rpc_error("farmhand-claude-auth-login", e.to_string()))?;
+        if started {
+            let logins = self.logins.clone();
+            let status = self.status.clone();
+            let client = ctx.client.clone();
+            let poll = self.config.login_poll.unwrap_or(Duration::from_secs(1));
+            let wait = self.config.login_wait.unwrap_or(Duration::from_secs(600));
+            tokio::spawn(async move {
+                let began = std::time::Instant::now();
+                let ended = loop {
+                    let state = lock(&logins).state(&profile.id);
+                    match state {
+                        Some(Ended::Running) if began.elapsed() < wait => {
+                            tokio::time::sleep(poll).await;
+                        }
+                        Some(Ended::Running) => {
+                            lock(&logins).stop(&profile.id);
+                            break Ended::Failed;
+                        }
+                        Some(done) => break done,
+                        None => break Ended::Failed,
+                    }
+                };
+                // Exit 0 is not proof (M0-4): Claude Code's own status has the last word.
+                let signed_in = ended == Ended::Success && {
+                    let mut cache = lock(&status);
+                    cache.forget(&profile.id);
+                    matches!(
+                        cache
+                            .get(&profile, now_secs(), |cfg| run_auth_status(&claude, cfg))
+                            .map(|s| s.sign_in),
+                        Some(SignIn::SignedIn { .. } | SignIn::Unverified { .. })
+                    )
+                };
+                let payload = if signed_in {
+                    json!({"profileId": profile.id, "signedIn": true})
+                } else {
+                    json!({"profileId": profile.id, "signedIn": false, "signInFailed": true})
+                };
+                let _: Result<Value, _> = client
+                    .call(
+                        "events.publish",
+                        &json!({"topic": "farmhand.profile.status", "payload": payload}),
+                    )
+                    .await;
+            });
+        }
+        Ok(json!({"started": started}))
     }
 
     /// Asks `claude auth status` for the profile (cached 10 minutes).
@@ -921,6 +1196,7 @@ impl App {
         let store_ref = &store;
         let mut budget = self.config.text_search_budget.unwrap_or(TEXT_SEARCH_BUDGET);
         let mut partial = false;
+        let live = lock(&self.shared).live.clone();
         let rows: Vec<Value> = listed
             .into_iter()
             // A session archived in Claude desktop is in the Archived section, not here.
@@ -946,7 +1222,10 @@ impl App {
             })
             .map(|s| {
                 let state = match active.iter().find(|c| c.session_id == s.info.id) {
-                    Some(c) if c.running => "running",
+                    Some(c) if c.running => match live.get(&c.chat_id) {
+                        Some(ChatState::Waiting) => "waiting",
+                        _ => "running",
+                    },
                     _ => "idle",
                 };
                 json!({"id": s.info.id, "title": s.title, "pinned": s.pinned,
@@ -1102,6 +1381,95 @@ impl App {
         }
     }
 
+    /// `farmhand.chat.running`: the chats that have a process, with whether each waits for the user
+    /// (FR-14). The session list uses it to mark rows after a `farmhand.chat.state` event.
+    pub async fn chat_running(&self, _ctx: Context, _params: Value) -> Result<Value, RpcError> {
+        let live = lock(&self.shared).live.clone();
+        let chats: Vec<Value> = lock(&self.manager)
+            .as_ref()
+            .map(ChatManager::infos)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| c.running)
+            .map(|c| {
+                let waiting = live.get(&c.chat_id) == Some(&ChatState::Waiting);
+                json!({"chatId": c.chat_id, "sessionId": c.session_id, "profileId": c.profile_id,
+                       "state": if waiting { "waiting" } else { "running" }})
+            })
+            .collect();
+        let waiting = chats.iter().filter(|c| c["state"] == "waiting").count();
+        Ok(json!({"chats": chats, "waiting": waiting}))
+    }
+
+    /// `farmhand.chat.commands`: the `/` list. A chat whose Claude Code has started gives its own
+    /// list (`source: "claude"`); otherwise the profile's and the project's folders are read.
+    pub async fn chat_commands(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        if let Some(chat) = params["chatId"].as_str() {
+            self.known_chat(chat)?;
+            if let Some(list) = lock(&self.shared)
+                .commands
+                .get(chat)
+                .filter(|l| !l.is_empty())
+            {
+                let commands: Vec<Value> = list
+                    .iter()
+                    .map(|n| json!({"name": n, "source": "claude"}))
+                    .collect();
+                return Ok(json!({"commands": commands}));
+            }
+        }
+        let root = PathBuf::from(params["root"].as_str().ok_or_else(|| invalid("root"))?);
+        let profile = params["profileId"].as_str();
+        let folder = {
+            let profiles = lock(&self.profiles);
+            match profile.and_then(|id| profiles.get(id)) {
+                Some(p) => store_folder(p, &self.home()),
+                None => self.home().join(".claude"),
+            }
+        };
+        let commands: Vec<Value> = farmhand_core::commands::scan(&folder, &root)
+            .into_iter()
+            .map(|c| json!({"name": c.name, "kind": c.kind, "source": c.source}))
+            .collect();
+        Ok(json!({"commands": commands}))
+    }
+
+    /// `farmhand.chat.attach`: saves a pasted or dropped image (base64) in the sprout's own storage
+    /// folder and returns its path for `attachments`. Nothing is written into the user's folders.
+    pub async fn chat_attach(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        let bytes = params["data"]
+            .as_str()
+            .and_then(farmhand_core::image::base64_decode)
+            .ok_or_else(|| invalid("data"))?;
+        if bytes.len() > farmhand_core::image::MAX_IMAGE_BYTES {
+            return Err(rpc_error(
+                "farmhand-chat-message-unsupported",
+                "the image is larger than 5 MB",
+            ));
+        }
+        let media = farmhand_core::image::media_type(&bytes).ok_or_else(|| {
+            rpc_error(
+                "farmhand-chat-message-unsupported",
+                "only PNG, JPEG, GIF and WebP images can be attached",
+            )
+        })?;
+        let dir = self.storage(&ctx).await?.join("attachments");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| rpc_error("farmhand-storage-write", e.to_string()))?;
+        let name = format!(
+            "paste-{}.{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+            farmhand_core::image::extension(media)
+        );
+        let path = dir.join(name);
+        std::fs::write(&path, &bytes)
+            .map_err(|e| rpc_error("farmhand-storage-write", e.to_string()))?;
+        Ok(json!({"path": path.display().to_string(), "kind": "image"}))
+    }
+
     pub async fn chat_stop(&self, _ctx: Context, params: Value) -> Result<Value, RpcError> {
         let chat = params["chatId"].as_str().ok_or_else(|| invalid("chatId"))?;
         // Deny first: a request waiting on the user must not keep the process alive.
@@ -1203,6 +1571,7 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     route!("farmhand.profiles.remove", profiles_remove);
     route!("farmhand.profiles.switch", profiles_switch);
     route!("farmhand.profiles.status", profiles_status);
+    route!("farmhand.profiles.signIn", profiles_sign_in);
     route!("farmhand.remote.status", remote_status);
     route!("farmhand.remote.set", remote_set);
     route!("farmhand.sessions.list", sessions_list);
@@ -1214,6 +1583,9 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     route!("farmhand.chat.start", chat_start);
     route!("farmhand.chat.send", chat_send);
     route!("farmhand.chat.stop", chat_stop);
+    route!("farmhand.chat.running", chat_running);
+    route!("farmhand.chat.commands", chat_commands);
+    route!("farmhand.chat.attach", chat_attach);
     route!("farmhand.chat.context", chat_context);
     route!("farmhand.chat.compact", chat_compact);
     route!("farmhand.chat.outputs", chat_outputs);

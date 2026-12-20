@@ -187,7 +187,7 @@ fn fr_2_a_chat_streams_a_turn_then_goes_idle_with_no_process() {
             .iter()
             .any(|e| matches!(e, ChatEvent::Text { markdown, .. } if markdown == "pong"))
     );
-    assert!(notices.iter().all(|n| matches!(n, Notice::Event { chat_id, .. } | Notice::Servers { chat_id, .. } | Notice::State { chat_id, .. } if *chat_id == chat)));
+    assert!(notices.iter().all(|n| matches!(n, Notice::Event { chat_id, .. } | Notice::Servers { chat_id, .. } | Notice::Commands { chat_id, .. } | Notice::State { chat_id, .. } if *chat_id == chat)));
     wait_inactive(&m);
     assert_eq!(m.active(), 0, "an idle chat has no process (FH-5)");
     assert_eq!(m.session_id(&chat).as_deref(), Some(session.as_str()));
@@ -469,7 +469,7 @@ fn unknown_chats_and_unsupported_messages_are_errors_not_panics() {
     let image = UserMessage {
         attachments: vec![Attachment {
             kind: AttachmentKind::Image,
-            path: "a.png".into(),
+            path: "/no/such/a.png".into(),
         }],
         ..UserMessage::default()
     };

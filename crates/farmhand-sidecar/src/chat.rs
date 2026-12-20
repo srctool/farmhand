@@ -64,6 +64,23 @@ pub enum Notice {
         chat_id: ChatId,
         servers: Vec<(String, String, u32)>,
     },
+    /// A chat just began to wait for the user (FH-18): the app decides, per profile, whether that
+    /// is a Mac notification. Not published as it is.
+    Alert {
+        chat_id: ChatId,
+        profile_id: Option<String>,
+    },
+    /// The `/` list Claude Code reported at start-up, for `chat.commands`. Not published to the host.
+    Commands {
+        chat_id: ChatId,
+        commands: Vec<String>,
+    },
+    /// A turn failed because the profile is not signed in (FR-37). Not published as it is: the app
+    /// turns it into the profile's "Signed out" state.
+    AuthFailed {
+        chat_id: ChatId,
+        profile_id: Option<String>,
+    },
 }
 
 /// Why a chat operation failed. Codes are the Protocol's error names.
@@ -589,14 +606,29 @@ fn watch(
                         event,
                     });
                 }
-                Frame::Init { servers, .. } => {
+                Frame::Init {
+                    servers, commands, ..
+                } => {
                     let _ = notices.send(Notice::Servers {
                         chat_id: chat_id.to_owned(),
                         servers,
                     });
+                    let _ = notices.send(Notice::Commands {
+                        chat_id: chat_id.to_owned(),
+                        commands,
+                    });
                     send_state(ChatState::Running, None, Vec::new());
                 }
-                Frame::Result { .. } => {
+                Frame::Result { auth_failed, .. } => {
+                    if auth_failed {
+                        let profile_id = lock(chats)
+                            .get(chat_id)
+                            .and_then(|c| c.spec.profile_id.clone());
+                        let _ = notices.send(Notice::AuthFailed {
+                            chat_id: chat_id.to_owned(),
+                            profile_id,
+                        });
+                    }
                     *turn_ended = true;
                     // The turn is over: closing stdin lets `claude` exit, so an idle chat holds no process.
                     lock(stdin).take();

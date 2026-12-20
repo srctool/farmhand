@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod chat;
+pub mod login;
 pub mod meta;
 pub mod permission;
 pub mod remote;

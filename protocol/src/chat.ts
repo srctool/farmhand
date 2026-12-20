@@ -13,6 +13,15 @@ export interface Attachment {
   path: string;
 }
 
+/** One entry of the `/` list (`farmhand.chat.commands`). */
+export interface SlashCommand {
+  /** Without the slash. */
+  name: string;
+  /** Where it came from: Claude Code's own list, or the profile's or the project's folder. */
+  source: "claude" | "profile" | "project";
+  kind?: "command" | "skill";
+}
+
 export interface UserMessage {
   text: string;
   attachments: Attachment[];
@@ -31,6 +40,14 @@ export type ChatEvent =
   | { kind: "usage"; inputTokens: number; outputTokens: number; contextPercent: number | null }
   | { kind: "unsupported"; raw: string };
 
+/** The event `farmhand.profile.status`: a profile's sign-in changed (FR-37). */
+export interface ProfileStatusEvent {
+  profileId: string;
+  signedIn: boolean;
+  /** Set when "Sign in again" ended without signing in. */
+  signInFailed?: boolean;
+}
+
 export type RunState = "starting" | "running" | "waiting" | "idle" | "exited";
 
 export interface ChatStateEvent {
@@ -48,6 +65,8 @@ export const ErrorCodes = {
   signedOut: "farmhand-claude-auth-signedOut",
   runExited: "farmhand-chat-run-exited",
   profileFolderMissing: "farmhand-profile-folder-missing",
+  /** A message the chat refuses, such as an image that is too big or not an image. */
+  messageUnsupported: "farmhand-chat-message-unsupported",
 } as const;
 
 /** What a view needs from the host: calls to the sidecar. The Croft SDK's client implements it. */

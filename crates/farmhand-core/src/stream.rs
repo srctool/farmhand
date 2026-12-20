@@ -104,6 +104,8 @@ pub enum Frame {
         permission_mode: String,
         /// The MCP servers the process connected, as `(name, status, tool count)`; no URLs or settings.
         servers: Vec<(String, String, u32)>,
+        /// The `/` list Claude Code reports: its slash commands and skills, names without the slash.
+        commands: Vec<String>,
     },
     /// The turn ended (`result`).
     Result {
@@ -111,6 +113,8 @@ pub enum Frame {
         is_error: bool,
         stop_reason: String,
         denials: Vec<String>,
+        /// The turn failed because the profile is not signed in (FR-37), judged from the error text.
+        auth_failed: bool,
     },
     /// Answer to a control request we sent (an interrupt).
     Control { request_id: String, ok: bool },
@@ -129,14 +133,20 @@ pub struct UserMessage {
 /// Why a user message could not be encoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EncodeError {
-    /// Images arrive with M3-2.
-    ImageUnsupported,
+    /// An image file could not be read.
+    ImageUnreadable(String),
+    /// The bytes are not a PNG, JPEG, GIF or WebP.
+    ImageType(String),
+    /// More than [`image::MAX_IMAGE_BYTES`].
+    ImageTooLarge(String),
 }
 
 impl std::fmt::Display for EncodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            EncodeError::ImageUnsupported => write!(f, "image attachments are not supported yet"),
+            EncodeError::ImageUnreadable(p) => write!(f, "could not read the image {p}"),
+            EncodeError::ImageType(p) => write!(f, "{p} is not a PNG, JPEG, GIF or WebP image"),
+            EncodeError::ImageTooLarge(p) => write!(f, "{p} is larger than 5 MB"),
         }
     }
 }
@@ -146,19 +156,42 @@ impl std::error::Error for EncodeError {}
 /// Encodes a user message as one stdin line (without the newline).
 ///
 /// File attachments and mentions become `@path` references after the text, which is how Claude
-/// Code reads files in a prompt.
+/// Code reads files in a prompt. An image becomes an `image` content block with its bytes in
+/// base64, checked by its first bytes and its size; the file is read here, at send time.
 pub fn encode_user_message(message: &UserMessage) -> Result<String, EncodeError> {
     let mut text = message.text.clone();
     for path in &message.mentions {
         text.push_str(&format!("\n@{path}"));
     }
+    let mut images = Vec::new();
     for a in &message.attachments {
         match a.kind {
             AttachmentKind::File => text.push_str(&format!("\n@{}", a.path)),
-            AttachmentKind::Image => return Err(EncodeError::ImageUnsupported),
+            AttachmentKind::Image => images.push(image_block(&a.path)?),
         }
     }
-    Ok(json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}).to_string())
+    let mut content = images;
+    content.push(json!({"type": "text", "text": text}));
+    Ok(json!({"type": "user", "message": {"role": "user", "content": content}}).to_string())
+}
+
+fn image_block(path: &str) -> Result<serde_json::Value, EncodeError> {
+    use crate::image::{MAX_IMAGE_BYTES, base64_encode, media_type};
+    let name = std::path::Path::new(path)
+        .file_name()
+        .map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned());
+    let len = std::fs::metadata(path)
+        .map_err(|_| EncodeError::ImageUnreadable(name.clone()))?
+        .len();
+    // Checked before reading, so a huge file is never loaded.
+    if len > MAX_IMAGE_BYTES as u64 {
+        return Err(EncodeError::ImageTooLarge(name));
+    }
+    let bytes = std::fs::read(path).map_err(|_| EncodeError::ImageUnreadable(name.clone()))?;
+    let media = media_type(&bytes).ok_or(EncodeError::ImageType(name))?;
+    Ok(
+        json!({"type": "image", "source": {"type": "base64", "media_type": media, "data": base64_encode(&bytes)}}),
+    )
 }
 
 /// Encodes an interrupt request (the way to stop a turn, M0-2).
@@ -317,6 +350,18 @@ fn system(v: &Value, line: &str) -> Frame {
             cwd: str_of(v, "cwd").to_owned(),
             model: str_of(v, "model").to_owned(),
             permission_mode: str_of(v, "permissionMode").to_owned(),
+            commands: {
+                let mut names: Vec<String> = ["slash_commands", "skills"]
+                    .iter()
+                    .filter_map(|k| v[*k].as_array())
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|n| n.trim_start_matches('/').to_owned())
+                    .collect();
+                names.sort();
+                names.dedup();
+                names
+            },
             servers: v["mcp_servers"]
                 .as_array()
                 .map(|a| {
@@ -392,12 +437,31 @@ fn result(v: &Value) -> Frame {
                 .collect()
         })
         .unwrap_or_default();
+    let is_error = v["is_error"].as_bool().unwrap_or(false);
     Frame::Result {
         session_id: str_of(v, "session_id").to_owned(),
-        is_error: v["is_error"].as_bool().unwrap_or(false),
+        is_error,
         stop_reason: str_of(v, "stop_reason").to_owned(),
         denials,
+        auth_failed: is_error
+            && (v["api_error_status"] == 401 || is_auth_failure(str_of(v, "result"))),
     }
+}
+
+/// Whether an error text from Claude Code means "not signed in" (M0-4: "Not logged in · Please run
+/// /login", "Failed to authenticate: this login reached its time limit"). Judged on the words, in
+/// any case; a model's own answer is never an error result, so it cannot trip this.
+pub fn is_auth_failure(text: &str) -> bool {
+    let t = text.to_lowercase();
+    [
+        "not logged in",
+        "please run /login",
+        "failed to authenticate",
+        "authentication_error",
+        "invalid api key",
+    ]
+    .iter()
+    .any(|m| t.contains(m))
 }
 
 fn control(v: &Value) -> Frame {
@@ -780,16 +844,64 @@ mod tests {
         assert!(!line.contains('\n'));
     }
 
-    #[test]
-    fn images_are_refused_until_attachments_land() {
-        let m = UserMessage {
+    fn image_message(path: &std::path::Path) -> UserMessage {
+        UserMessage {
+            text: "what is this".into(),
             attachments: vec![Attachment {
                 kind: AttachmentKind::Image,
-                path: "a.png".into(),
+                path: path.display().to_string(),
             }],
             ..UserMessage::default()
-        };
-        assert_eq!(encode_user_message(&m), Err(EncodeError::ImageUnsupported));
+        }
+    }
+
+    fn temp_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("farmhand-img-{}-{name}", std::process::id()));
+        std::fs::write(&dir, bytes).expect("write");
+        dir
+    }
+
+    #[test]
+    fn fr_12_an_image_becomes_a_base64_block_before_the_text() {
+        let png = [&b"\x89PNG\r\n\x1a\n"[..], b"data"].concat();
+        let path = temp_file("a.png", &png);
+        let line = encode_user_message(&image_message(&path)).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        let content = &v["message"]["content"];
+        assert_eq!(content[0]["type"], "image");
+        assert_eq!(content[0]["source"]["media_type"], "image/png");
+        assert_eq!(
+            crate::image::base64_decode(content[0]["source"]["data"].as_str().unwrap()),
+            Some(png)
+        );
+        assert_eq!(content[1], json!({"type": "text", "text": "what is this"}));
+        assert!(!line.contains('\n'));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn fr_12_an_image_that_is_missing_wrong_or_too_big_is_refused_by_name_only() {
+        let missing = std::env::temp_dir().join("farmhand-no-such-image.png");
+        assert_eq!(
+            encode_user_message(&image_message(&missing)),
+            Err(EncodeError::ImageUnreadable(
+                "farmhand-no-such-image.png".into()
+            ))
+        );
+        let text = temp_file("notes.png", b"just text, renamed");
+        assert!(matches!(
+            encode_user_message(&image_message(&text)),
+            Err(EncodeError::ImageType(n)) if n.ends_with("notes.png")
+        ));
+        let mut big = b"\x89PNG\r\n\x1a\n".to_vec();
+        big.resize(crate::image::MAX_IMAGE_BYTES + 1, 0);
+        let huge = temp_file("big.png", &big);
+        assert!(matches!(
+            encode_user_message(&image_message(&huge)),
+            Err(EncodeError::ImageTooLarge(_))
+        ));
+        let _ = std::fs::remove_file(text);
+        let _ = std::fs::remove_file(huge);
     }
 
     #[test]
@@ -876,6 +988,41 @@ mod tests {
                 ("docs".to_owned(), "needs-auth".to_owned(), 2)
             ]
         );
+    }
+
+    #[test]
+    fn fr_37_a_result_that_says_not_logged_in_is_an_auth_failure_and_nothing_else_is() {
+        let line = |text: &str, status: &str| {
+            format!(
+                r#"{{"type":"result","is_error":true,"session_id":"s","stop_reason":"stop_sequence","result":"{text}"{status}}}"#
+            )
+        };
+        for (text, status, failed) in [
+            ("Not logged in · Please run /login", "", true),
+            (
+                "Failed to authenticate: this login reached its time limit",
+                "",
+                true,
+            ),
+            ("anything", r#","api_error_status":401"#, true),
+            ("Rate limit reached", "", false),
+            ("Request failed", r#","api_error_status":500"#, false),
+        ] {
+            let frames = Decoder::new().decode_line(&line(text, status));
+            assert!(
+                matches!(frames.last(), Some(Frame::Result { auth_failed, .. }) if *auth_failed == failed),
+                "{text}: {frames:?}"
+            );
+        }
+        // A good turn that merely talks about logging in is not a failure.
+        let ok = r#"{"type":"result","is_error":false,"session_id":"s","stop_reason":"end_turn","result":"Run /login to sign in"}"#;
+        assert!(matches!(
+            Decoder::new().decode_line(ok).last(),
+            Some(Frame::Result {
+                auth_failed: false,
+                ..
+            })
+        ));
     }
 
     #[test]

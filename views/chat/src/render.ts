@@ -3,10 +3,11 @@
 
 /** F1 and its banners as HTML strings: a pure function of the state, so each state is testable. */
 
-import type { RunState } from "@srctool/farmhand-protocol";
+import type { Attachment, RunState, SlashCommand } from "@srctool/farmhand-protocol";
 import { ErrorCodes } from "@srctool/farmhand-protocol";
 import { type FindState, findMatches } from "./find.js";
 import { escapeHtml, renderMarkdown } from "./markdown.js";
+import { matchCommands, slashQuery } from "./prompt.js";
 import type { Entry, Transcript } from "./transcript.js";
 
 /** Why the chat cannot run, from the Protocol's error codes. */
@@ -32,6 +33,14 @@ export interface ViewState {
   /** What the chat is pinned to (FR-27), shown on its tab. */
   pin?: { profile: string; folder: string };
   find: FindState;
+  /** Images and files waiting to be sent with the next message (FR-12). */
+  attachments?: Attachment[];
+  /** The `/` list; empty until it is loaded. */
+  commands?: SlashCommand[];
+  /** Why the last attachment was refused, shown above the prompt. */
+  attachError?: string | null;
+  /** "Sign in again" is waiting for the browser, or ended without signing in (FR-37). */
+  signingIn?: "waiting" | "failed" | null;
 }
 
 /** The last part of a folder path, for the tab: `/work/demo/` is `demo`. */
@@ -52,7 +61,7 @@ const RUN_LABEL: Record<RunState | "none", string> = {
 };
 
 export function render(s: ViewState): string {
-  const banner = blocker(s.blocker);
+  const banner = blocker(s.blocker, s.signingIn);
   return `<header><h2 data-action="rename" title="Double-click to rename">${escapeHtml(s.title)}</h2>${
     RUN_LABEL[s.run] ? `<span class="chip">${RUN_LABEL[s.run]}</span>` : ""
   }${
@@ -92,14 +101,20 @@ function skeleton(): string {
 }
 
 /** F8 and F9: the two ways the chat cannot start. */
-function blocker(b: Blocker | null): string {
+function blocker(b: Blocker | null, signingIn: ViewState["signingIn"]): string {
   if (!b) return "";
   switch (b.code) {
     case ErrorCodes.claudeNotFound:
     case ErrorCodes.claudeTooOld:
       return `<div class="blocker" role="alert"><p>Farmhand needs Claude Code 2.x or newer. Install it, then press Check again.</p><a data-action="install-docs">Install Claude Code</a> <button data-action="check-again">Check again</button></div>`;
     case ErrorCodes.signedOut:
-      return `<div class="blocker" role="alert"><p>${escapeHtml(b.profile)} isn't signed in. Run \`claude\` in a terminal with this profile to sign in.</p><button data-action="copy-command" data-command="${escapeHtml(b.command)}">Copy command</button> <button data-action="check-again">Check again</button></div>`;
+      return `<div class="blocker" role="alert"><p>${escapeHtml(b.profile)} isn't signed in. Run \`claude\` in a terminal with this profile to sign in.</p><button data-action="sign-in-again" class="primary"${signingIn === "waiting" ? " disabled" : ""}>Sign in again</button> <button data-action="copy-command" data-command="${escapeHtml(b.command)}">Copy command</button> <button data-action="check-again">Check again</button>${
+        signingIn === "waiting"
+          ? '<p class="note">Waiting for the sign-in in your browser…</p>'
+          : signingIn === "failed"
+            ? '<p class="note">The sign-in did not finish. Try again.</p>'
+            : ""
+      }</div>`;
     case ErrorCodes.profileFolderMissing:
       return `<div class="blocker" role="alert"><p>The folder ${escapeHtml(b.folder)} doesn't exist.</p><button data-action="check-again">Check again</button></div>`;
   }
@@ -162,9 +177,31 @@ function permission(e: Entry & { type: "permission" }): string {
 
 function promptBox(s: ViewState, blocked: boolean): string {
   const running = s.run === "running" || s.run === "starting" || s.run === "waiting";
-  return `<footer><textarea aria-label="Message" rows="2" ${blocked ? "disabled" : ""}>${escapeHtml(s.draft)}</textarea>${
+  const files = s.attachments ?? [];
+  const chips = files.length
+    ? `<div class="attachments">${files
+        .map(
+          (a, i) =>
+            `<span class="chip attachment" data-kind="${a.kind}">${escapeHtml(folderName(a.path))}<button data-action="remove-attachment" data-id="${i}" aria-label="Remove ${escapeHtml(folderName(a.path))}">✕</button></span>`,
+        )
+        .join("")}</div>`
+    : "";
+  const error = s.attachError
+    ? `<p class="attach-error" role="alert">${escapeHtml(s.attachError)}</p>`
+    : "";
+  const q = slashQuery(s.draft, s.draft.length);
+  const hits = q === null ? [] : matchCommands(s.commands ?? [], q);
+  const menu = hits.length
+    ? `<ul class="slash" role="listbox" aria-label="Commands and skills">${hits
+        .map(
+          (c) =>
+            `<li role="option" data-action="pick-command" data-id="${escapeHtml(c.name)}"><strong>/${escapeHtml(c.name)}</strong>${c.kind === "skill" ? ' <span class="chip">skill</span>' : ""}</li>`,
+        )
+        .join("")}</ul>`
+    : "";
+  return `<footer>${menu}${error}${chips}<textarea aria-label="Message" rows="2" ${blocked ? "disabled" : ""}>${escapeHtml(s.draft)}</textarea>${
     running
       ? '<button data-action="stop" aria-label="Stop">Stop</button>'
-      : `<button data-action="send" class="primary" ${blocked || !s.draft.trim() ? "disabled" : ""}>Send</button>`
+      : `<button data-action="send" class="primary" ${blocked || (!s.draft.trim() && files.length === 0) ? "disabled" : ""}>Send</button>`
   }</footer>`;
 }

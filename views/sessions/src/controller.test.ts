@@ -25,8 +25,26 @@ const sess = (
 
 const PROFILES = {
   profiles: [
-    { id: "personal", name: "Personal", icon: "🌱", folder: null, signedIn: true, account: "a" },
-    { id: "work", name: "Work", icon: "💼", folder: "/w", signedIn: true, account: "b" },
+    {
+      id: "personal",
+      name: "Personal",
+      icon: "🌱",
+      folder: null,
+      signedIn: true,
+      account: "a",
+      notify: true,
+      badge: true,
+    },
+    {
+      id: "work",
+      name: "Work",
+      icon: "💼",
+      folder: "/w",
+      signedIn: true,
+      account: "b",
+      notify: true,
+      badge: true,
+    },
   ],
   current: "personal",
 };
@@ -380,4 +398,54 @@ test("FR-11 an answer for an older search is dropped and a failed text search ke
   c.setQuery("");
   await c.searchText();
   assert.equal(render(c.state, NOW).includes("Searching"), false);
+});
+
+test("FR-14 a chat state event marks the rows that run or wait, and clears the ones that finished", async () => {
+  const data: Record<string, SessionSummary[]> = {
+    personal: [sess("a", "One", 0), sess("b", "Two", 1, { state: "running" })],
+  };
+  let live: Array<{ sessionId: string; state: string }> = [
+    { sessionId: "a", state: "waiting" },
+    { sessionId: "b", state: "running" },
+  ];
+  const base = fakeHost(data);
+  const host: Host = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      if (method === "farmhand.chat.running") return { chats: live, waiting: 1 } as T;
+      return base.host.call<T>(method, params);
+    },
+  };
+  const c = new SessionsController({ host, root: "/p" });
+  await c.load();
+  await c.onChatState();
+  const html = render(c.state, NOW);
+  assert.match(html, /data-id="a"[^>]*data-state="waiting"/);
+  assert.match(html, /data-id="b"[^>]*data-state="running"/);
+  live = [];
+  await c.onChatState();
+  assert.deepEqual(
+    c.state.sessions.map((s) => s.state),
+    ["idle", "idle"],
+  );
+});
+
+test("AC-13 a profile that signs out gets the Signed out badge, only that one, and it clears on sign-in", async () => {
+  const { host } = fakeHost({ personal: [], work: [] });
+  const c = new SessionsController({ host, root: "/p" });
+  await c.load();
+  assert.doesNotMatch(render(c.state, NOW), /Signed out/);
+  c.onProfileStatus({ profileId: "work", signedIn: false });
+  assert.equal(c.state.profiles.find((p) => p.id === "personal")?.signedIn, true);
+  assert.doesNotMatch(render(c.state, NOW), /Signed out/, "Personal is shown: no badge");
+  await c.switchProfile("work");
+  c.onProfileStatus({ profileId: "work", signedIn: false });
+  assert.match(render(c.state, NOW), /data-badge="signed-out">Signed out/);
+  c.onProfileStatus({ profileId: "work", signedIn: true });
+  assert.doesNotMatch(render(c.state, NOW), /Signed out/);
+  c.onProfileStatus({ profileId: "work", signedIn: false, signInFailed: true });
+  assert.equal(
+    c.state.profiles.find((p) => p.id === "work")?.signedIn,
+    true,
+    "a failed sign-in is not a change",
+  );
 });
