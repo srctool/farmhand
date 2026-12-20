@@ -15,7 +15,7 @@ import { buildMessage } from "./prompt.js";
 import type { Blocker, ViewState } from "./render.js";
 import { apply, emptyTranscript, markAnswered, pendingPermission, replay } from "./transcript.js";
 
-/** The method the permission card calls. Not in the Protocol table yet: see plans/progress.md. */
+/** The method the permission card calls (`PermissionParams` in the protocol package; decided in #65). */
 export const PERMISSION_METHOD = "farmhand.chat.permission";
 
 export interface Options {

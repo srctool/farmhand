@@ -56,3 +56,14 @@ export interface ChatHost {
 }
 
 export type PermissionAnswer = "allowOnce" | "allowChat" | "deny";
+
+/** `farmhand.chat.permission`: the permission card's answer (FR-6). `applied` is false when the request is gone. */
+export interface PermissionParams {
+  chatId: string;
+  requestId: string;
+  answer: PermissionAnswer;
+}
+
+export interface PermissionResult {
+  applied: boolean;
+}

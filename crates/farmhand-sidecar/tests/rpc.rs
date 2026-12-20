@@ -1005,3 +1005,59 @@ async fn fr_20_profiles_status_reports_signed_in_unverified_signed_out_and_unrea
     }
     let _ = std::fs::remove_dir_all(&host.storage);
 }
+
+#[tokio::test]
+async fn fr_6_allow_for_this_chat_answers_the_next_call_without_asking_and_a_bad_answer_is_refused()
+{
+    let mut host = ready(
+        "permission-ask",
+        &[
+            ("FARMHAND_FAKE_HOLD", "1"),
+            ("FARMHAND_FAKE_INTERRUPT_OK", "1"),
+        ],
+    )
+    .await;
+    host.request("farmhand.chat.start", start_params(&std::env::temp_dir()))
+        .await
+        .outcome
+        .expect("start");
+    let ask = |command: &str| json!({"tool": "farmhand_permission", "input": {"tool_name": "Bash", "input": {"command": command}, "tool_use_id": "toolu_touch"}});
+    let call = host.start_request("mcp.call", ask("ls -la")).await;
+    let event = host
+        .until(|t, v| t == "farmhand.chat.event" && v["event"]["kind"] == "permission")
+        .await;
+    let request_id = event["event"]["requestId"].as_str().unwrap().to_owned();
+    let bad = host
+        .request(
+            "farmhand.chat.permission",
+            json!({"chatId": event["chatId"], "requestId": request_id, "answer": "always"}),
+        )
+        .await;
+    assert!(bad.outcome.is_err(), "an unknown answer is not applied");
+    let answered = host
+        .request(
+            "farmhand.chat.permission",
+            json!({"chatId": event["chatId"], "requestId": request_id, "answer": "allowChat"}),
+        )
+        .await;
+    assert_eq!(answered.outcome.unwrap(), json!({"applied": true}));
+    let first = host.response(&call).await.outcome.expect("first call");
+    let first: Value = serde_json::from_str(first["output"].as_str().unwrap()).unwrap();
+    assert_eq!(first["behavior"], "allow");
+    // The same program in the same chat is decided at once: the call returns with no answer given.
+    let second = host
+        .request("mcp.call", ask("ls src"))
+        .await
+        .outcome
+        .expect("second call");
+    let second: Value = serde_json::from_str(second["output"].as_str().unwrap()).unwrap();
+    assert_eq!(second["behavior"], "allow");
+    // Answering a request that is gone is not an error for the view.
+    let late = host
+        .request(
+            "farmhand.chat.permission",
+            json!({"chatId": event["chatId"], "requestId": request_id, "answer": "deny"}),
+        )
+        .await;
+    assert_eq!(late.outcome.unwrap(), json!({"applied": false}));
+}
