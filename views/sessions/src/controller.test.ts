@@ -308,3 +308,76 @@ test("FR-36 archiving asks the sidecar, then reloads the list, and the section w
     "the sidecar decides what the list holds",
   );
 });
+
+test("FR-11 titles filter at once and the text of the chats is asked after, then both are shown", async () => {
+  const asked: unknown[] = [];
+  const host: Host = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      if (method === "farmhand.profiles.list") return PROFILES as T;
+      const p = params as { query?: string };
+      if (method === "farmhand.sessions.list") {
+        if (p.query) {
+          asked.push(params);
+          // The sidecar found "b" by its text (the title does not hold the word).
+          return { sessions: [sess("b", "Fix the build", 1)], cursor: null, partial: true } as T;
+        }
+        return { sessions: STORE.personal, cursor: null } as T;
+      }
+      return {} as T;
+    },
+  };
+  const c = new SessionsController({ host, root: "/p" });
+  await c.load();
+  c.setQuery("readme");
+  assert.deepEqual(
+    c.visible().map((s) => s.id),
+    ["a"],
+    "the title filters at once",
+  );
+  const pending = c.searchText();
+  assert.match(render(c.state, NOW), /Searching the text of chats/);
+  await pending;
+  assert.deepEqual(asked, [{ root: "/p", profileId: "personal", query: "readme" }]);
+  assert.deepEqual(
+    c.visible().map((s) => s.id),
+    ["a", "b"],
+    "the text match is added to the title match",
+  );
+  const html = render(c.state, NOW);
+  assert.match(html, /Add a README/);
+  assert.match(html, /Fix the build/);
+  assert.match(html, /Older chats were checked by title only/);
+});
+
+test("FR-11 an answer for an older search is dropped and a failed text search keeps the titles", async () => {
+  let release: (v: unknown) => void = () => {};
+  const slow = new Promise((r) => {
+    release = r;
+  });
+  const host: Host = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      if (method === "farmhand.profiles.list") return PROFILES as T;
+      const p = params as { query?: string };
+      if (method === "farmhand.sessions.list" && p.query === "old") return (await slow) as T;
+      if (method === "farmhand.sessions.list" && p.query === "boom") throw new Error("no");
+      return { sessions: STORE.personal, cursor: null } as T;
+    },
+  };
+  const c = new SessionsController({ host, root: "/p" });
+  await c.load();
+  c.setQuery("old");
+  const first = c.searchText();
+  c.setQuery("build");
+  await c.searchText();
+  release({ sessions: [sess("a", "Add a README", 0)], cursor: null });
+  await first;
+  assert.equal(c.state.text.query, "build");
+  assert.equal(c.state.text.ids.size, 3, 'the slow answer for "old" did not overwrite it');
+  c.setQuery("boom");
+  await c.searchText();
+  assert.equal(c.state.text.pending, false);
+  assert.equal(c.state.text.ids.size, 0);
+  c.setQuery("");
+  await c.searchText();
+  assert.equal(render(c.state, NOW).includes("Searching"), false);
+});

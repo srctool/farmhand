@@ -173,16 +173,23 @@ fn config(stream: &str, extra: &[(&str, &str)], storage: &Path) -> Config {
         croft: Some(PathBuf::from("/opt/croft")),
         extra_env: env,
         home: Some(storage.join("home")),
+        text_search_budget: None,
     }
 }
 
 async fn ready(stream: &str, extra: &[(&str, &str)]) -> Host {
+    ready_with(stream, extra, |_| {}).await
+}
+
+async fn ready_with(stream: &str, extra: &[(&str, &str)], tweak: impl FnOnce(&mut Config)) -> Host {
     let storage = std::env::temp_dir().join(format!(
         "farmhand-rpc-storage-{}-{}",
         std::process::id(),
         rand_id()
     ));
-    let mut host = start(config(stream, extra, &storage));
+    let mut config = config(stream, extra, &storage);
+    tweak(&mut config);
+    let mut host = start(config);
     host.storage = storage;
     let params = InitializeParams {
         api_version: croft_protocol::api_version(),
@@ -1446,5 +1453,114 @@ async fn fr_36_archived_lists_both_sources_across_profiles_and_searches_title_fo
             .contains("PRIVATE"),
         "Claude desktop's file is untouched"
     );
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+/// Adds a message line to a seeded session, so its text differs from its title.
+fn add_message(host: &Host, root: &str, id: &str, role: &str, text: &str) {
+    // The session's own day (s1 is the 1st, s2 the 2nd, ...), so adding text never reorders the list.
+    let day = id.trim_start_matches('s');
+    use std::io::Write;
+    let file = host
+        .storage
+        .join("home/.claude/projects")
+        .join(farmhand_core::store::encode_project_key(root))
+        .join(format!("{id}.jsonl"));
+    let line = json!({"type": role, "cwd": root, "timestamp": format!("2026-12-0{day}T10:00:00Z"),
+        "message": {"role": role, "content": [{"type": "text", "text": text}]}});
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(file)
+        .expect("session file");
+    writeln!(f, "{line}").expect("append");
+}
+
+fn listed_ids(r: &Value) -> Vec<String> {
+    r["sessions"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter_map(|s| s["id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[tokio::test]
+async fn fr_11_sessions_list_searches_titles_and_the_text_of_the_chats() {
+    let mut host = ready("simple-reply", &[]).await;
+    let root = "/work/app";
+    seed_sessions(
+        &host,
+        root,
+        &[
+            ("s1", "fix the login", "2026-12-01T10:00:00Z"),
+            ("s2", "write docs", "2026-12-02T10:00:00Z"),
+            ("s3", "plan the week", "2026-12-03T10:00:00Z"),
+        ],
+    );
+    add_message(
+        &host,
+        root,
+        "s1",
+        "assistant",
+        "The zebra crossing is fixed",
+    );
+    add_message(&host, root, "s3", "assistant", "A zebra appeared");
+    add_message(&host, root, "s3", "user", "and a crossing too");
+    let search = |q: &str| json!({"root": root, "profileId": null, "query": q});
+    for (query, want) in [
+        ("zebra", vec!["s3", "s1"]),
+        ("ZEBRA crossing", vec!["s3", "s1"]), // words may be in different messages
+        ("docs", vec!["s2"]),                 // the title
+        ("login zebra", vec!["s1"]),          // a title word and a text word
+        ("giraffe", vec![]),
+    ] {
+        let r = host
+            .request("farmhand.sessions.list", search(query))
+            .await
+            .outcome
+            .expect("list");
+        assert_eq!(listed_ids(&r), want, "{query}");
+        assert_eq!(r["partial"], false);
+    }
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+#[tokio::test]
+async fn fr_11_a_search_stops_reading_chat_text_at_its_budget_and_says_so() {
+    let mut host = ready_with("simple-reply", &[], |c| c.text_search_budget = Some(1)).await;
+    let root = "/work/app";
+    seed_sessions(
+        &host,
+        root,
+        &[
+            ("s1", "older chat", "2026-12-01T10:00:00Z"),
+            ("s2", "newer chat", "2026-12-02T10:00:00Z"),
+            ("s3", "zebra in the title", "2026-12-03T10:00:00Z"),
+        ],
+    );
+    add_message(&host, root, "s1", "assistant", "zebra");
+    add_message(&host, root, "s2", "assistant", "zebra");
+    let r = host
+        .request(
+            "farmhand.sessions.list",
+            json!({"root": root, "profileId": null, "query": "zebra"}),
+        )
+        .await
+        .outcome
+        .expect("list");
+    let ids = listed_ids(&r);
+    assert!(
+        ids.contains(&"s3".to_owned()),
+        "a title match never needs the budget"
+    );
+    assert!(
+        ids.contains(&"s2".to_owned()),
+        "the newest chat is read first: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&"s1".to_owned()),
+        "the oldest was past the budget: {ids:?}"
+    );
+    assert_eq!(r["partial"], true);
     let _ = std::fs::remove_dir_all(&host.storage);
 }

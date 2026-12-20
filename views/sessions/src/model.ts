@@ -54,13 +54,20 @@ export function groupByDay(sessions: SessionSummary[], now: number): Group[] {
   return groups;
 }
 
-/** Title search, case-insensitive; every word must appear (FR-11). */
-export function filterByTitle(sessions: SessionSummary[], query: string): SessionSummary[] {
+/**
+ * Search, case-insensitive; every word must appear in the title (FR-11). `textMatches` holds the ids
+ * the sidecar found by the text of the chat, which are shown as well.
+ */
+export function filterByTitle(
+  sessions: SessionSummary[],
+  query: string,
+  textMatches: ReadonlySet<string> = new Set(),
+): SessionSummary[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return sessions;
   return sessions.filter((s) => {
     const title = s.title.toLowerCase();
-    return words.every((w) => title.includes(w));
+    return words.every((w) => title.includes(w)) || textMatches.has(s.id);
   });
 }
 

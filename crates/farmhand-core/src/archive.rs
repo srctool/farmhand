@@ -101,36 +101,60 @@ fn plain_id(id: &str) -> bool {
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-/// Whether a stored session's messages contain `needle_lower` (already lower case). Only message
-/// text is searched, not the keys and bookkeeping of each line. Reads at most [`MAX_SEARCH_BYTES`].
-pub fn text_contains(session_file: &Path, needle_lower: &str) -> bool {
-    let Ok(file) = fs::File::open(session_file) else {
-        return false;
+/// What a text search of one session file found, and how much it read (for a search budget).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Searched {
+    pub found: bool,
+    pub bytes: u64,
+}
+
+/// Whether a stored session's messages hold every one of `words_lower` (already lower case; they
+/// may be in different messages). Only message text is searched, not the keys and bookkeeping of
+/// each line. Reads at most [`MAX_SEARCH_BYTES`].
+pub fn text_contains_all(session_file: &Path, words_lower: &[String]) -> Searched {
+    let none = Searched {
+        found: false,
+        bytes: 0,
     };
+    let Ok(file) = fs::File::open(session_file) else {
+        return none;
+    };
+    let mut missing: Vec<&String> = words_lower.iter().collect();
     let mut read = 0u64;
     for line in BufReader::new(file).lines().map_while(Result::ok) {
         read += line.len() as u64 + 1;
         if read > MAX_SEARCH_BYTES {
-            return false;
+            break;
         }
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
         let content = &v["message"]["content"];
-        let hit = match content {
-            Value::String(s) => s.to_lowercase().contains(needle_lower),
-            Value::Array(blocks) => blocks.iter().any(|b| {
-                b["text"]
-                    .as_str()
-                    .is_some_and(|t| t.to_lowercase().contains(needle_lower))
-            }),
-            _ => false,
+        let texts: Vec<&str> = match content {
+            Value::String(s) => vec![s.as_str()],
+            Value::Array(blocks) => blocks.iter().filter_map(|b| b["text"].as_str()).collect(),
+            _ => Vec::new(),
         };
-        if hit {
-            return true;
+        for text in texts {
+            let lower = text.to_lowercase();
+            missing.retain(|w| !lower.contains(w.as_str()));
+        }
+        if missing.is_empty() {
+            return Searched {
+                found: !words_lower.is_empty(),
+                bytes: read,
+            };
         }
     }
-    false
+    Searched {
+        found: false,
+        bytes: read.min(MAX_SEARCH_BYTES),
+    }
+}
+
+/// The words of a search box: lower case, split on spaces, empty ones dropped.
+pub fn words(query: &str) -> Vec<String> {
+    query.split_whitespace().map(str::to_lowercase).collect()
 }
 
 #[cfg(test)]
@@ -203,10 +227,14 @@ mod tests {
             .join("\n"),
         )
         .expect("write");
-        assert!(text_contains(&file, "parser"));
-        assert!(text_contains(&file, "lexer"));
-        assert!(!text_contains(&file, "assistant"), "keys are not text");
-        assert!(!text_contains(Path::new("/no/such.jsonl"), "x"));
+        let has = |q: &str| text_contains_all(&file, &words(q)).found;
+        assert!(has("parser"));
+        assert!(has("LEXER"));
+        assert!(has("parser lexer"), "words may be in different messages");
+        assert!(!has("parser missing"));
+        assert!(!has("assistant"), "keys are not text");
+        assert!(!has("   "), "an empty search finds nothing here");
+        assert!(!text_contains_all(Path::new("/no/such.jsonl"), &words("x")).found);
         let _ = fs::remove_dir_all(&dir);
     }
 }
