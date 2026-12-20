@@ -43,6 +43,10 @@ pub struct Profile {
     pub folders: Vec<String>,
     /// Remote Control for this profile (FH-11): off unless the user turned it on.
     pub remote: bool,
+    /// A Mac notification when a chat of this profile waits for the user (FH-18): on unless turned off.
+    pub notify: bool,
+    /// This profile's chats that wait count in the dock badge (FH-18): on unless turned off.
+    pub badge: bool,
 }
 
 impl Profile {
@@ -162,6 +166,8 @@ impl ProfileSet {
             folder: folder.map(str::to_owned),
             folders: Vec::new(),
             remote: false,
+            notify: true,
+            badge: true,
         };
         self.current.get_or_insert_with(|| profile.id.clone());
         self.profiles.push(profile);
@@ -263,6 +269,27 @@ impl ProfileSet {
         Ok(())
     }
 
+    /// Sets the waiting alerts of one profile (FH-18); a `None` keeps what it was.
+    pub fn set_alerts(
+        &mut self,
+        id: &str,
+        notify: Option<bool>,
+        badge: Option<bool>,
+    ) -> Result<(), ProfileError> {
+        let profile = self
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| ProfileError::NotFound(id.to_owned()))?;
+        if let Some(n) = notify {
+            profile.notify = n;
+        }
+        if let Some(b) = badge {
+            profile.badge = b;
+        }
+        Ok(())
+    }
+
     pub fn remove_folder(&mut self, id: &str, folder: &str) -> Result<(), ProfileError> {
         let profile = self
             .profiles
@@ -320,7 +347,7 @@ impl ProfileSet {
             "defaults": self.defaults,
             "profiles": self.profiles.iter().map(|p| json!({
                 "id": p.id, "name": p.name, "icon": p.icon, "folder": p.folder, "folders": p.folders,
-                "remote": p.remote,
+                "remote": p.remote, "notify": p.notify, "badge": p.badge,
             })).collect::<Vec<_>>(),
         })
     }
@@ -346,6 +373,9 @@ impl ProfileSet {
                                 })
                                 .unwrap_or_default(),
                             remote: p["remote"].as_bool().unwrap_or(false),
+                            // Old settings files have neither: both alerts default to on.
+                            notify: p["notify"].as_bool().unwrap_or(true),
+                            badge: p["badge"].as_bool().unwrap_or(true),
                         })
                     })
                     .collect()
@@ -520,6 +550,31 @@ mod tests {
         s.add("Personal", "home", None).unwrap();
         s.add("Work", "briefcase", Some(work.s())).unwrap();
         s
+    }
+
+    #[test]
+    fn fr_35_alerts_are_on_by_default_per_profile_and_survive_a_save() {
+        let mut set = ProfileSet::default();
+        let a = set.add("Personal", "", None).expect("add").id.clone();
+        let folder = std::env::temp_dir().display().to_string();
+        let b = set
+            .add("Work", "", Some(folder.as_str()))
+            .expect("add")
+            .id
+            .clone();
+        assert!(set.get(&a).is_some_and(|p| p.notify && p.badge));
+        set.set_alerts(&b, Some(false), None).expect("alerts");
+        let again = ProfileSet::from_json(&set.to_json());
+        assert!(again.get(&a).is_some_and(|p| p.notify && p.badge));
+        assert!(again.get(&b).is_some_and(|p| !p.notify && p.badge));
+        // A file from before the setting existed reads as on.
+        let old = serde_json::json!({"profiles": [{"id": "p1", "name": "Old"}]});
+        assert!(
+            ProfileSet::from_json(&old)
+                .get("p1")
+                .is_some_and(|p| p.notify && p.badge)
+        );
+        assert!(set.set_alerts("nope", None, None).is_err());
     }
 
     #[test]

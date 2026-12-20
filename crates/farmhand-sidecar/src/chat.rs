@@ -64,6 +64,12 @@ pub enum Notice {
         chat_id: ChatId,
         servers: Vec<(String, String, u32)>,
     },
+    /// A chat just began to wait for the user (FH-18): the app decides, per profile, whether that
+    /// is a Mac notification. Not published as it is.
+    Alert {
+        chat_id: ChatId,
+        profile_id: Option<String>,
+    },
     /// The `/` list Claude Code reported at start-up, for `chat.commands`. Not published to the host.
     Commands {
         chat_id: ChatId,

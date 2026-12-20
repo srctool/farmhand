@@ -25,8 +25,26 @@ const sess = (
 
 const PROFILES = {
   profiles: [
-    { id: "personal", name: "Personal", icon: "🌱", folder: null, signedIn: true, account: "a" },
-    { id: "work", name: "Work", icon: "💼", folder: "/w", signedIn: true, account: "b" },
+    {
+      id: "personal",
+      name: "Personal",
+      icon: "🌱",
+      folder: null,
+      signedIn: true,
+      account: "a",
+      notify: true,
+      badge: true,
+    },
+    {
+      id: "work",
+      name: "Work",
+      icon: "💼",
+      folder: "/w",
+      signedIn: true,
+      account: "b",
+      notify: true,
+      badge: true,
+    },
   ],
   current: "personal",
 };

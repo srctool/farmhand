@@ -71,7 +71,7 @@ impl Host {
                 let params = r.params.clone().unwrap_or(Value::Null);
                 let result = match r.method.as_str() {
                     // Recorded under the method name, so a test can wait for it.
-                    "ui.badge" => {
+                    "ui.badge" | "ui.notify" => {
                         self.published.push((r.method.clone(), params.clone()));
                         Value::Null
                     }
@@ -1748,5 +1748,145 @@ async fn fr_12_the_slash_list_comes_from_claude_when_a_chat_runs_and_from_the_fo
         .outcome
         .is_err()
     );
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+/// Adds a profile named Work with its own folder and returns its id.
+async fn add_work_profile(host: &mut Host) -> String {
+    let folder = host.storage.join("claude-Work");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let added = host
+        .request(
+            "farmhand.profiles.add",
+            json!({"name": "Work", "icon": "home", "folder": folder.display().to_string()}),
+        )
+        .await
+        .outcome
+        .expect("add");
+    added["profile"]["id"].as_str().expect("id").to_owned()
+}
+
+/// One profile named Work whose chat asks for a tool and waits; returns its chat id and the call.
+async fn work_chat_waits(host: &mut Host, work: &str) -> (String, Id) {
+    host.request("farmhand.chat.start", {
+        let mut p = start_params(&std::env::temp_dir());
+        p["profileId"] = json!(work);
+        p
+    })
+    .await
+    .outcome
+    .expect("start");
+    let call = host
+        .start_request("mcp.call", json!({"tool": "farmhand_permission", "input": {"tool_name": "Bash", "input": {"command": "rm -rf secret-folder"}, "tool_use_id": "toolu_touch"}}))
+        .await;
+    let event = tokio::time::timeout(
+        Duration::from_secs(5),
+        host.until(|t, v| t == "farmhand.chat.event" && v["event"]["kind"] == "permission"),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("no permission event: {:?}", host.published));
+    tokio::time::timeout(Duration::from_secs(5), host.until(is_state("waiting")))
+        .await
+        .unwrap_or_else(|_| panic!("never waiting: {:?}", host.published));
+    (event["chatId"].as_str().expect("chat").to_owned(), call)
+}
+
+#[tokio::test]
+async fn ac_12_a_waiting_chat_raises_a_notification_and_a_badge_that_say_which_profile_and_nothing_more()
+ {
+    let mut host = ready(
+        "permission-ask",
+        &[
+            ("FARMHAND_FAKE_HOLD", "1"),
+            ("FARMHAND_FAKE_INTERRUPT_OK", "1"),
+        ],
+    )
+    .await;
+    let work = add_work_profile(&mut host).await;
+    let (chat, _call) = work_chat_waits(&mut host, &work).await;
+    let note = host
+        .published
+        .iter()
+        .find(|(t, _)| t == "ui.notify")
+        .map(|(_, v)| v.clone())
+        .expect("a notification");
+    assert_eq!(note["title"], "Farmhand · Work");
+    assert!(
+        !note.to_string().contains("secret-folder") && !note.to_string().contains("Bash"),
+        "no command or tool name on a lock screen: {note}"
+    );
+    host.until(|t, v| t == "ui.badge" && v["count"] == 1).await;
+    // Stopping denies the waiting request, so nothing is left blocking the test's runtime.
+    host.request("farmhand.chat.stop", json!({"chatId": chat}))
+        .await;
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+#[tokio::test]
+async fn ac_12_both_alerts_turn_off_per_profile_and_the_badge_clears_at_once() {
+    let mut host = ready(
+        "permission-ask",
+        &[
+            ("FARMHAND_FAKE_HOLD", "1"),
+            ("FARMHAND_FAKE_INTERRUPT_OK", "1"),
+        ],
+    )
+    .await;
+    let work = add_work_profile(&mut host).await;
+    let updated = host
+        .request(
+            "farmhand.profiles.update",
+            json!({"id": work, "notify": false, "badge": false}),
+        )
+        .await
+        .outcome
+        .expect("update");
+    assert_eq!(updated["profile"]["notify"], false);
+    assert_eq!(updated["profile"]["badge"], false);
+    let (chat, _call) = work_chat_waits(&mut host, &work).await;
+    assert!(
+        !host
+            .published
+            .iter()
+            .any(|(t, _)| t == "ui.notify" || t == "ui.badge"),
+        "{:?}",
+        host.published.iter().map(|(t, _)| t).collect::<Vec<_>>()
+    );
+    // Turning the badge on shows it at once; turning it off again clears it.
+    host.request(
+        "farmhand.profiles.update",
+        json!({"id": work, "badge": true}),
+    )
+    .await
+    .outcome
+    .expect("badge on");
+    host.until(|t, v| t == "ui.badge" && v["count"] == 1).await;
+    host.published.clear();
+    let again = host
+        .request(
+            "farmhand.profiles.update",
+            json!({"id": work, "badge": false}),
+        )
+        .await
+        .outcome
+        .expect("badge off");
+    assert_eq!(
+        again["profile"]["notify"], false,
+        "the other switch is untouched"
+    );
+    host.until(|t, v| t == "ui.badge" && v.get("count").is_none())
+        .await;
+    let list = host
+        .request("farmhand.profiles.list", json!({}))
+        .await
+        .outcome
+        .expect("list");
+    let row = &list["profiles"][0];
+    assert_eq!(
+        (row["notify"].clone(), row["badge"].clone()),
+        (json!(false), json!(false))
+    );
+    host.request("farmhand.chat.stop", json!({"chatId": chat}))
+        .await;
     let _ = std::fs::remove_dir_all(&host.storage);
 }
