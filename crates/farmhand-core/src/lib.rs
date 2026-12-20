@@ -8,6 +8,7 @@
 
 pub mod archive;
 pub mod claude;
+pub mod helper;
 pub mod mcp;
 pub mod options;
 pub mod outputs;

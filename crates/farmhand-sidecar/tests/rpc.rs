@@ -1319,6 +1319,224 @@ async fn ac_11_remote_control_in_work_only_opens_a_work_folder_and_not_a_persona
     let _ = std::fs::remove_dir_all(&host.storage);
 }
 
+/// The `remote-control` processes the fake recorded so far: (working folder, pid), in start order.
+fn remote_starts(host: &Host) -> Vec<(String, String)> {
+    let (mut out, mut cwd) = (Vec::new(), String::new());
+    for line in record_of(host) {
+        if let Some(c) = line.strip_prefix("remote cwd ") {
+            cwd = c.to_owned();
+        } else if let Some(pid) = line.strip_prefix("remote pid ") {
+            out.push((std::mem::take(&mut cwd), pid.to_owned()));
+        }
+    }
+    out
+}
+
+/// Waits until the fake has recorded `n` starts (it writes its record as each process starts).
+async fn wait_for_starts(host: &Host, n: usize) -> Vec<(String, String)> {
+    for _ in 0..100 {
+        let starts = remote_starts(host);
+        if starts.len() >= n {
+            return starts;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!(
+        "expected {n} helper start(s), got {:?}",
+        remote_starts(host)
+    );
+}
+
+/// Waits until a process has ended. `pid_alive` only exists on Unix.
+#[cfg(unix)]
+async fn wait_until_gone(pid: &str) {
+    for _ in 0..100 {
+        if !pid_alive(pid) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("process {pid} is still running");
+}
+
+/// Writes a profiles file with a Personal and a Work profile, each with one folder, and returns
+/// the two folders. Remote Control is off in both to start with (FH-11).
+fn two_profiles_on_disk(storage: &Path) -> (PathBuf, PathBuf) {
+    let (personal, work) = (storage.join("proj-personal"), storage.join("proj-work"));
+    let (personal_cfg, work_cfg) = (storage.join("claude-personal"), storage.join("claude-work"));
+    for dir in [&personal, &work, &personal_cfg, &work_cfg] {
+        std::fs::create_dir_all(dir).expect("folder");
+    }
+    let saved = json!({"version": 1, "next_id": 3, "current": "p1", "profiles": [
+        {"id": "p1", "name": "Personal", "icon": "", "folder": personal_cfg.display().to_string(),
+         "folders": [personal.display().to_string()], "remote": false},
+        {"id": "p2", "name": "Work", "icon": "", "folder": work_cfg.display().to_string(),
+         "folders": [work.display().to_string()], "remote": false}]});
+    std::fs::write(storage.join("profiles.json"), saved.to_string()).expect("profiles");
+    (personal, work)
+}
+
+/// FR-32: the helper runs only while some profile has Remote Control on. Turning the last one off
+/// stops every process it started.
+#[tokio::test]
+async fn fr_32_the_helper_runs_only_while_a_profile_has_remote_control_on() {
+    let mut host = ready_recording("simple-reply", &[]).await;
+    let storage = host.storage.clone();
+    two_profiles_on_disk(&storage);
+    let status = host
+        .request("farmhand.remote.status", json!({}))
+        .await
+        .outcome
+        .expect("status");
+    assert_eq!(status["helperRunning"], false, "no profile is on (FH-12)");
+    assert!(remote_starts(&host).is_empty(), "nothing started");
+
+    let work_on = host
+        .request(
+            "farmhand.remote.set",
+            json!({"profileId": "p2", "enabled": true}),
+        )
+        .await
+        .outcome
+        .expect("work on");
+    assert_eq!(work_on["helperRunning"], true);
+    let first = wait_for_starts(&host, 1).await;
+    assert!(first[0].0.ends_with("proj-work"), "{first:?}");
+
+    // Personal on as well: the helper now serves both profiles' folders.
+    let both = host
+        .request(
+            "farmhand.remote.set",
+            json!({"profileId": "p1", "enabled": true}),
+        )
+        .await
+        .outcome
+        .expect("personal on");
+    assert_eq!(both["helperRunning"], true);
+    let all = wait_for_starts(&host, 2).await;
+    assert!(all[1].0.ends_with("proj-personal"), "{all:?}");
+
+    // Work off: the helper keeps running for Personal, and Work's process ends.
+    let work_off = host
+        .request(
+            "farmhand.remote.set",
+            json!({"profileId": "p2", "enabled": false}),
+        )
+        .await
+        .outcome
+        .expect("work off");
+    assert_eq!(work_off["helperRunning"], true, "Personal is still on");
+    assert_eq!(work_off["profiles"][0]["folders"][0]["state"], "running");
+    assert_eq!(work_off["profiles"][1]["folders"][0]["state"], "off");
+    #[cfg(unix)]
+    {
+        wait_until_gone(&first[0].1).await;
+        assert!(pid_alive(&all[1].1), "Personal's process is still running");
+    }
+
+    // The last one off: nothing runs any more.
+    let none = host
+        .request(
+            "farmhand.remote.set",
+            json!({"profileId": "p1", "enabled": false}),
+        )
+        .await
+        .outcome
+        .expect("personal off");
+    assert_eq!(none["helperRunning"], false);
+    #[cfg(unix)]
+    wait_until_gone(&all[1].1).await;
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+/// Starts a sidecar over an existing storage folder: a second start of the same storage is a restart.
+async fn restarted_sidecar(storage: &Path) -> Host {
+    let record = storage.join("record.txt").display().to_string();
+    let mut host = start(config(
+        "simple-reply",
+        &[("FARMHAND_FAKE_RECORD", record.as_str())],
+        storage,
+    ));
+    host.storage = storage.to_owned();
+    let params = InitializeParams {
+        api_version: croft_protocol::api_version(),
+        sprout: SproutInfo {
+            id: "srctool.farmhand".into(),
+            version: "0.0.0".into(),
+        },
+        field: IdRef {
+            id: "software".into(),
+        },
+        device: IdRef { id: "local".into() },
+        locale: "en".into(),
+        theme: json!({}),
+    };
+    host.request("initialize", serde_json::to_value(params).expect("json"))
+        .await;
+    host.send(handshake::initialized()).await;
+    host
+}
+
+/// FR-32: the helper survives a restart. A new sidecar over the same storage brings it back from the
+/// saved setting, without a turn or a chat (the setting is the only thing that carries over).
+#[tokio::test]
+async fn fr_32_a_new_sidecar_brings_the_helper_back_from_the_saved_setting() {
+    let mut first = ready_recording("simple-reply", &[]).await;
+    let storage = first.storage.clone();
+    let (_, work) = two_profiles_on_disk(&storage);
+    let on = first
+        .request(
+            "farmhand.remote.set",
+            json!({"profileId": "p2", "enabled": true}),
+        )
+        .await
+        .outcome
+        .expect("work on");
+    assert_eq!(on["helperRunning"], true);
+    let before = wait_for_starts(&first, 1).await;
+    assert!(before[0].0.ends_with("proj-work"), "{}", work.display());
+    // Croft restarts: the sidecar goes, and the helper with it.
+    drop(first);
+
+    let mut second = restarted_sidecar(&storage).await;
+    let status = second
+        .request("farmhand.remote.status", json!({}))
+        .await
+        .outcome
+        .expect("status after restart");
+    assert_eq!(
+        status["helperRunning"], true,
+        "the saved setting brings it back"
+    );
+    assert_eq!(status["profiles"][1]["folders"][0]["state"], "running");
+    let after = wait_for_starts(&second, 2).await;
+    let new_pid = &after[1].1;
+    assert_ne!(new_pid, &before[0].1, "a new process after the restart");
+    #[cfg(unix)]
+    assert!(pid_alive(new_pid));
+
+    let off = second
+        .request(
+            "farmhand.remote.set",
+            json!({"profileId": "p2", "enabled": false}),
+        )
+        .await
+        .outcome
+        .expect("work off");
+    assert_eq!(off["helperRunning"], false);
+    #[cfg(unix)]
+    {
+        wait_until_gone(new_pid).await;
+        // The first sidecar's process ends with it; if the host left it running, end it here.
+        if pid_alive(&before[0].1) {
+            let _ = std::process::Command::new("kill")
+                .arg(&before[0].1)
+                .status();
+        }
+    }
+    let _ = std::fs::remove_dir_all(&storage);
+}
+
 #[tokio::test]
 async fn fr_36_archived_lists_both_sources_across_profiles_and_searches_title_folder_and_text() {
     let mut host = ready("simple-reply", &[]).await;
