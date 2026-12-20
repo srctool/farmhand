@@ -5,7 +5,9 @@
 all-features = true
 
 [licenses]
-allow = ["Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0"]
+# Zlib is permissive and notice-free. It comes from `foldhash` (via `jsonschema`), which the Croft
+# manifest validator needs for the Farmhand manifest check. Allowed by the user, 2026-12-20.
+allow = ["Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0", "Zlib"]
 confidence-threshold = 0.9
 # The list is the policy, not an inventory: a licence nobody uses yet is fine.
 unused-allowed-license = "allow"
