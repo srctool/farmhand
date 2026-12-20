@@ -42,6 +42,11 @@ fn run(opts: &Options, claude_args: &[String]) -> io::Result<()> {
             .unwrap_or_else(|_| fake_claude::DEFAULT_VERSION.to_owned());
         return writeln!(out, "{version}");
     }
+    if claude_args.first().map(String::as_str) == Some("auth")
+        && claude_args.get(1).map(String::as_str) == Some("status")
+    {
+        return auth_status(&mut out);
+    }
     if opts.echo {
         return echo(io::stdin().lock(), &mut out);
     }
@@ -107,4 +112,19 @@ fn run(opts: &Options, claude_args: &[String]) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// `claude auth status --json`. The answer comes from `fake-auth.json` in the profile's
+/// `CLAUDE_CONFIG_DIR` (so one test can give each profile its own state), else from
+/// `FARMHAND_FAKE_AUTH`. With neither it fails with no output, like a `claude` that cannot answer.
+fn auth_status(out: &mut impl Write) -> io::Result<()> {
+    let from_dir = std::env::var("CLAUDE_CONFIG_DIR").ok().and_then(|d| {
+        std::fs::read_to_string(std::path::Path::new(&d).join("fake-auth.json")).ok()
+    });
+    match from_dir.or_else(|| std::env::var("FARMHAND_FAKE_AUTH").ok()) {
+        Some(text) => writeln!(out, "{text}"),
+        None => Err(io::Error::other(
+            "no fake-auth.json and no FARMHAND_FAKE_AUTH",
+        )),
+    }
 }
