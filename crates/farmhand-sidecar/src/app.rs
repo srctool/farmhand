@@ -68,6 +68,8 @@ struct Shared {
     context: HashMap<String, (u64, u64)>,
     servers: HashMap<String, Vec<(String, String, u32)>>,
     outputs: HashMap<String, Outputs>,
+    /// Per chat: the `/` list its Claude Code reported.
+    commands: HashMap<String, Vec<String>>,
     /// Per chat with a live process: running or waiting for the user (FR-14). A chat that went idle
     /// or exited has no entry.
     live: HashMap<String, ChatState>,
@@ -141,6 +143,11 @@ fn spawn_pump(rx: Receiver<Notice>, shared: Arc<Mutex<Shared>>, out: UnboundedSe
                         ChatState::Idle | ChatState::Exited => s.live.remove(chat_id),
                         other => s.live.insert(chat_id.clone(), *other),
                     };
+                }
+                Notice::Commands { chat_id, commands } => {
+                    lock(&shared)
+                        .commands
+                        .insert(chat_id.clone(), commands.clone());
                 }
                 Notice::Servers { chat_id, servers } => {
                     lock(&shared)
@@ -380,7 +387,7 @@ impl App {
     pub async fn chat_start(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
         self.ensure_forwarder(&ctx);
         let message = wire::user_message(&params["message"])
-            .map_err(|e| rpc_error("farmhand-chat-message-unsupported", format!("{e:?}")))?;
+            .map_err(|e| rpc_error("farmhand-chat-message-unsupported", e.to_string()))?;
         let claude = self.claude()?;
         let key = format!(
             "start-{}",
@@ -409,7 +416,7 @@ impl App {
     pub async fn chat_send(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
         self.ensure_forwarder(&ctx);
         let message = wire::user_message(&params["message"])
-            .map_err(|e| rpc_error("farmhand-chat-message-unsupported", format!("{e:?}")))?;
+            .map_err(|e| rpc_error("farmhand-chat-message-unsupported", e.to_string()))?;
         let chat = match (params["chatId"].as_str(), params["sessionId"].as_str()) {
             (Some(chat), _) => chat.to_owned(),
             (None, Some(session)) => self.chat_for_session(&ctx, &params, session, None).await?,
@@ -1075,6 +1082,75 @@ impl App {
         Ok(json!({"chats": chats, "waiting": waiting}))
     }
 
+    /// `farmhand.chat.commands`: the `/` list. A chat whose Claude Code has started gives its own
+    /// list (`source: "claude"`); otherwise the profile's and the project's folders are read.
+    pub async fn chat_commands(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        if let Some(chat) = params["chatId"].as_str() {
+            self.known_chat(chat)?;
+            if let Some(list) = lock(&self.shared)
+                .commands
+                .get(chat)
+                .filter(|l| !l.is_empty())
+            {
+                let commands: Vec<Value> = list
+                    .iter()
+                    .map(|n| json!({"name": n, "source": "claude"}))
+                    .collect();
+                return Ok(json!({"commands": commands}));
+            }
+        }
+        let root = PathBuf::from(params["root"].as_str().ok_or_else(|| invalid("root"))?);
+        let profile = params["profileId"].as_str();
+        let folder = {
+            let profiles = lock(&self.profiles);
+            match profile.and_then(|id| profiles.get(id)) {
+                Some(p) => store_folder(p, &self.home()),
+                None => self.home().join(".claude"),
+            }
+        };
+        let commands: Vec<Value> = farmhand_core::commands::scan(&folder, &root)
+            .into_iter()
+            .map(|c| json!({"name": c.name, "kind": c.kind, "source": c.source}))
+            .collect();
+        Ok(json!({"commands": commands}))
+    }
+
+    /// `farmhand.chat.attach`: saves a pasted or dropped image (base64) in the sprout's own storage
+    /// folder and returns its path for `attachments`. Nothing is written into the user's folders.
+    pub async fn chat_attach(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        let bytes = params["data"]
+            .as_str()
+            .and_then(farmhand_core::image::base64_decode)
+            .ok_or_else(|| invalid("data"))?;
+        if bytes.len() > farmhand_core::image::MAX_IMAGE_BYTES {
+            return Err(rpc_error(
+                "farmhand-chat-message-unsupported",
+                "the image is larger than 5 MB",
+            ));
+        }
+        let media = farmhand_core::image::media_type(&bytes).ok_or_else(|| {
+            rpc_error(
+                "farmhand-chat-message-unsupported",
+                "only PNG, JPEG, GIF and WebP images can be attached",
+            )
+        })?;
+        let dir = self.storage(&ctx).await?.join("attachments");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| rpc_error("farmhand-storage-write", e.to_string()))?;
+        let name = format!(
+            "paste-{}.{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+            farmhand_core::image::extension(media)
+        );
+        let path = dir.join(name);
+        std::fs::write(&path, &bytes)
+            .map_err(|e| rpc_error("farmhand-storage-write", e.to_string()))?;
+        Ok(json!({"path": path.display().to_string(), "kind": "image"}))
+    }
+
     pub async fn chat_stop(&self, _ctx: Context, params: Value) -> Result<Value, RpcError> {
         let chat = params["chatId"].as_str().ok_or_else(|| invalid("chatId"))?;
         // Deny first: a request waiting on the user must not keep the process alive.
@@ -1188,6 +1264,8 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     route!("farmhand.chat.send", chat_send);
     route!("farmhand.chat.stop", chat_stop);
     route!("farmhand.chat.running", chat_running);
+    route!("farmhand.chat.commands", chat_commands);
+    route!("farmhand.chat.attach", chat_attach);
     route!("farmhand.chat.context", chat_context);
     route!("farmhand.chat.compact", chat_compact);
     route!("farmhand.chat.outputs", chat_outputs);

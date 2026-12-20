@@ -26,6 +26,19 @@ export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): 
     }
   };
   controller.subscribe(paint);
+  void controller.loadCommands();
+  // A pasted image attaches (UI spec › Prompt box). Text pastes are left to the browser.
+  el.addEventListener("paste", (e) => {
+    const images = [...(e.clipboardData?.items ?? [])].filter(
+      (i) => i.kind === "file" && i.type.startsWith("image/"),
+    );
+    if (images.length === 0) return;
+    e.preventDefault();
+    for (const item of images) {
+      const file = item.getAsFile();
+      if (file) void toBase64(file).then((data) => controller.attachImage(data));
+    }
+  });
   el.addEventListener("input", (e) => {
     if (e.target instanceof HTMLTextAreaElement) controller.setDraft(e.target.value);
   });
@@ -55,6 +68,11 @@ export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): 
         return void controller.answer("allowChat");
       case "deny":
         return void controller.answer("deny");
+      case "pick-command":
+        controller.pickCommand(id);
+        return void el.querySelector("textarea")?.focus();
+      case "remove-attachment":
+        return controller.removeAttachment(Number(id));
       case "toggle-tool":
         return controller.toggleTool(id);
       case "show-all":
@@ -73,4 +91,14 @@ export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): 
     }
   });
   return controller;
+}
+
+/** The file's bytes as base64, without the `data:` prefix. */
+function toBase64(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ""));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
 }

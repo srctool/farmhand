@@ -10,6 +10,7 @@ import {
   ErrorCodes,
   type PermissionAnswer,
   type RunState,
+  type SlashCommand,
 } from "@srctool/farmhand-protocol";
 import { buildMessage } from "./prompt.js";
 import type { Blocker, ViewState } from "./render.js";
@@ -59,6 +60,9 @@ export class ChatController {
       showAll: new Set(),
       draft: "",
       pin: { profile: o.profileName, folder: o.root },
+      attachments: [],
+      commands: [],
+      attachError: null,
     };
   }
 
@@ -74,6 +78,52 @@ export class ChatController {
 
   setDraft(draft: string): void {
     this.set({ draft });
+  }
+
+  /** Loads the `/` list: Claude Code's own once the chat runs, else the profile's and project's folders. */
+  async loadCommands(): Promise<void> {
+    try {
+      const got = await this.o.host.call<{ commands: SlashCommand[] }>("farmhand.chat.commands", {
+        chatId: this.chatId ?? undefined,
+        root: this.o.root,
+        profileId: this.o.profileId,
+      });
+      this.set({ commands: got.commands });
+    } catch {
+      // No list is not an error: the prompt works without the menu.
+    }
+  }
+
+  /** Picks a command from the `/` menu: the prompt becomes `/name ` and is ready for arguments. */
+  pickCommand(name: string): void {
+    this.set({ draft: `/${name} ` });
+  }
+
+  /** A pasted or dropped image, as base64: saved by the sidecar, then attached by its path. */
+  async attachImage(base64: string): Promise<void> {
+    try {
+      const saved = await this.o.host.call<{ path: string }>("farmhand.chat.attach", {
+        data: base64,
+      });
+      this.set({
+        attachments: [...(this.state.attachments ?? []), { kind: "image", path: saved.path }],
+        attachError: null,
+      });
+    } catch (e) {
+      this.set({ attachError: (e as RpcError).message ?? "The image could not be attached." });
+    }
+  }
+
+  /** A file chosen with the file picker: sent as an `@path`, like a mention. */
+  attachFile(path: string): void {
+    this.set({
+      attachments: [...(this.state.attachments ?? []), { kind: "file", path }],
+      attachError: null,
+    });
+  }
+
+  removeAttachment(index: number): void {
+    this.set({ attachments: (this.state.attachments ?? []).filter((_, i) => i !== index) });
   }
 
   /** Paths the user may mention: what the @ picker has offered. */
@@ -100,9 +150,9 @@ export class ChatController {
 
   /** Sends the draft: starts the chat on the first message, otherwise continues it. */
   async send(): Promise<void> {
-    const message = buildMessage(this.state.draft, this.knownPaths);
+    const message = buildMessage(this.state.draft, this.knownPaths, this.state.attachments ?? []);
     if (!message) return;
-    this.set({ draft: "", exited: null, blocker: null });
+    this.set({ draft: "", attachments: [], attachError: null, exited: null, blocker: null });
     try {
       if (this.chatId === null) {
         const started = await this.o.host.call<{ chatId: string; sessionId: string }>(
@@ -119,7 +169,15 @@ export class ChatController {
       }
     } catch (e) {
       // Keep what the user wrote: a refused send must not lose the message.
-      this.set({ draft: message.text, blocker: this.blockerFor(e), run: "idle" });
+      // A refused image says why (too big, not an image) and stays removable.
+      this.set({
+        draft: message.text,
+        attachments: message.attachments,
+        attachError:
+          errorCode(e) === ErrorCodes.messageUnsupported ? ((e as RpcError).message ?? null) : null,
+        blocker: this.blockerFor(e),
+        run: "idle",
+      });
     }
   }
 

@@ -64,6 +64,11 @@ pub enum Notice {
         chat_id: ChatId,
         servers: Vec<(String, String, u32)>,
     },
+    /// The `/` list Claude Code reported at start-up, for `chat.commands`. Not published to the host.
+    Commands {
+        chat_id: ChatId,
+        commands: Vec<String>,
+    },
 }
 
 /// Why a chat operation failed. Codes are the Protocol's error names.
@@ -589,10 +594,16 @@ fn watch(
                         event,
                     });
                 }
-                Frame::Init { servers, .. } => {
+                Frame::Init {
+                    servers, commands, ..
+                } => {
                     let _ = notices.send(Notice::Servers {
                         chat_id: chat_id.to_owned(),
                         servers,
+                    });
+                    let _ = notices.send(Notice::Commands {
+                        chat_id: chat_id.to_owned(),
+                        commands,
                     });
                     send_state(ChatState::Running, None, Vec::new());
                 }

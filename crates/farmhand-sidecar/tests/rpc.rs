@@ -1632,3 +1632,121 @@ async fn fr_14_two_chats_run_at_once_the_one_that_waits_is_marked_and_the_dock_b
     host.response(&call).await.outcome.expect("mcp.call");
     let _ = std::fs::remove_dir_all(&host.storage);
 }
+
+/// 1x1 PNG, base64: a real, tiny image for the attachment tests.
+const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==";
+
+#[tokio::test]
+async fn fr_12_a_pasted_image_is_saved_in_storage_and_sent_to_claude_as_an_image_block() {
+    let mut host = ready_recording("simple-reply", &[]).await;
+    let saved = host
+        .request("farmhand.chat.attach", json!({"data": PNG_B64}))
+        .await
+        .outcome
+        .expect("attach");
+    let path = saved["path"].as_str().expect("path").to_owned();
+    assert!(
+        Path::new(&path).starts_with(host.storage.join("attachments")),
+        "stored beside the sprout's own files, never in the user's folders"
+    );
+    assert!(path.ends_with(".png"));
+    assert_eq!(saved["kind"], "image");
+    let mut params = start_params(&std::env::temp_dir());
+    params["message"]["attachments"] = json!([{"kind": "image", "path": path}]);
+    host.request("farmhand.chat.start", params)
+        .await
+        .outcome
+        .expect("start with an image");
+    host.until(is_state("idle")).await;
+    let sent: Value = record_of(&host)
+        .iter()
+        .find_map(|l| {
+            l.strip_prefix("stdin ")
+                .and_then(|j| serde_json::from_str(j).ok())
+        })
+        .expect("the message Claude got");
+    assert_eq!(sent["message"]["content"][0]["type"], "image");
+    assert_eq!(sent["message"]["content"][0]["source"]["data"], PNG_B64);
+    assert_eq!(sent["message"]["content"][1]["text"], "hello");
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+#[tokio::test]
+async fn fr_12_attach_refuses_what_is_not_an_image_or_not_base64() {
+    let mut host = ready("simple-reply", &[]).await;
+    // "hello" in base64: valid, but not an image.
+    for data in ["aGVsbG8=", "%%%", ""] {
+        let r = host
+            .request("farmhand.chat.attach", json!({"data": data}))
+            .await;
+        assert!(r.outcome.is_err(), "{data:?} is refused");
+    }
+    let r = host.request("farmhand.chat.attach", json!({})).await;
+    assert!(r.outcome.is_err());
+    // A message naming an image that is not there is refused by name, and no chat is started.
+    let mut params = start_params(&std::env::temp_dir());
+    params["message"]["attachments"] = json!([{"kind": "image", "path": "/no/such/x.png"}]);
+    let err = host
+        .request("farmhand.chat.start", params)
+        .await
+        .outcome
+        .expect_err("refused");
+    assert!(err.message.contains("x.png"), "{}", err.message);
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+#[tokio::test]
+async fn fr_12_the_slash_list_comes_from_claude_when_a_chat_runs_and_from_the_folders_before() {
+    let mut host = ready_recording("with-commands", &[]).await;
+    // Before any chat: the project's commands, read from its folder.
+    let project = host.storage.join("project");
+    std::fs::create_dir_all(project.join(".claude/commands")).expect("dirs");
+    std::fs::write(project.join(".claude/commands/ship.md"), "x").expect("file");
+    let before = host
+        .request(
+            "farmhand.chat.commands",
+            json!({"root": project.display().to_string(), "profileId": "personal"}),
+        )
+        .await
+        .outcome
+        .expect("commands");
+    assert!(
+        before["commands"]
+            .as_array()
+            .expect("list")
+            .iter()
+            .any(|c| c["name"] == "ship" && c["source"] == "project")
+    );
+    // With a chat that has started: Claude Code's own list, names without the slash, once each.
+    let started = host
+        .request("farmhand.chat.start", start_params(&project))
+        .await
+        .outcome
+        .expect("start");
+    host.until(is_state("idle")).await;
+    let after = host
+        .request(
+            "farmhand.chat.commands",
+            json!({"chatId": started["chatId"], "root": project.display().to_string()}),
+        )
+        .await
+        .outcome
+        .expect("commands");
+    let names: Vec<&str> = after["commands"]
+        .as_array()
+        .expect("list")
+        .iter()
+        .map(|c| c["name"].as_str().expect("name"))
+        .collect();
+    assert_eq!(names, ["compact", "init", "pdf", "review"]);
+    assert!(
+        host.request(
+            "farmhand.chat.commands",
+            json!({"chatId": "nope", "root": "/"})
+        )
+        .await
+        .outcome
+        .is_err()
+    );
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
