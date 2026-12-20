@@ -105,7 +105,10 @@ pub fn notice(n: &Notice) -> Option<(&'static str, Value)> {
             "farmhand.chat.state",
             json!({"chatId": chat_id, "state": state_name(*state), "exitCode": exit_code, "stderrTail": stderr_tail}),
         ),
-        Notice::Servers { .. } | Notice::Commands { .. } => return None,
+        Notice::Servers { .. }
+        | Notice::Commands { .. }
+        | Notice::Alert { .. }
+        | Notice::AuthFailed { .. } => return None,
     })
 }
 

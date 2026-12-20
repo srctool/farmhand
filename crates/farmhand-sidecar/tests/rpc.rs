@@ -71,7 +71,7 @@ impl Host {
                 let params = r.params.clone().unwrap_or(Value::Null);
                 let result = match r.method.as_str() {
                     // Recorded under the method name, so a test can wait for it.
-                    "ui.badge" => {
+                    "ui.badge" | "ui.notify" => {
                         self.published.push((r.method.clone(), params.clone()));
                         Value::Null
                     }
@@ -179,6 +179,8 @@ fn config(stream: &str, extra: &[(&str, &str)], storage: &Path) -> Config {
         extra_env: env,
         home: Some(storage.join("home")),
         text_search_budget: None,
+        login_poll: Some(Duration::from_millis(20)),
+        login_wait: Some(Duration::from_secs(5)),
     }
 }
 
@@ -1747,6 +1749,298 @@ async fn fr_12_the_slash_list_comes_from_claude_when_a_chat_runs_and_from_the_fo
         .await
         .outcome
         .is_err()
+    );
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+/// Adds a profile named Work with its own folder and returns its id.
+async fn add_work_profile(host: &mut Host) -> String {
+    let folder = host.storage.join("claude-Work");
+    std::fs::create_dir_all(&folder).expect("folder");
+    let added = host
+        .request(
+            "farmhand.profiles.add",
+            json!({"name": "Work", "icon": "home", "folder": folder.display().to_string()}),
+        )
+        .await
+        .outcome
+        .expect("add");
+    added["profile"]["id"].as_str().expect("id").to_owned()
+}
+
+/// One profile named Work whose chat asks for a tool and waits; returns its chat id and the call.
+async fn work_chat_waits(host: &mut Host, work: &str) -> (String, Id) {
+    host.request("farmhand.chat.start", {
+        let mut p = start_params(&std::env::temp_dir());
+        p["profileId"] = json!(work);
+        p
+    })
+    .await
+    .outcome
+    .expect("start");
+    let call = host
+        .start_request("mcp.call", json!({"tool": "farmhand_permission", "input": {"tool_name": "Bash", "input": {"command": "rm -rf secret-folder"}, "tool_use_id": "toolu_touch"}}))
+        .await;
+    let event = tokio::time::timeout(
+        Duration::from_secs(5),
+        host.until(|t, v| t == "farmhand.chat.event" && v["event"]["kind"] == "permission"),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("no permission event: {:?}", host.published));
+    tokio::time::timeout(Duration::from_secs(5), host.until(is_state("waiting")))
+        .await
+        .unwrap_or_else(|_| panic!("never waiting: {:?}", host.published));
+    (event["chatId"].as_str().expect("chat").to_owned(), call)
+}
+
+#[tokio::test]
+async fn ac_12_a_waiting_chat_raises_a_notification_and_a_badge_that_say_which_profile_and_nothing_more()
+ {
+    let mut host = ready(
+        "permission-ask",
+        &[
+            ("FARMHAND_FAKE_HOLD", "1"),
+            ("FARMHAND_FAKE_INTERRUPT_OK", "1"),
+        ],
+    )
+    .await;
+    let work = add_work_profile(&mut host).await;
+    let (chat, _call) = work_chat_waits(&mut host, &work).await;
+    let note = host
+        .published
+        .iter()
+        .find(|(t, _)| t == "ui.notify")
+        .map(|(_, v)| v.clone())
+        .expect("a notification");
+    assert_eq!(note["title"], "Farmhand · Work");
+    assert!(
+        !note.to_string().contains("secret-folder") && !note.to_string().contains("Bash"),
+        "no command or tool name on a lock screen: {note}"
+    );
+    host.until(|t, v| t == "ui.badge" && v["count"] == 1).await;
+    // Stopping denies the waiting request, so nothing is left blocking the test's runtime.
+    host.request("farmhand.chat.stop", json!({"chatId": chat}))
+        .await;
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+#[tokio::test]
+async fn ac_12_both_alerts_turn_off_per_profile_and_the_badge_clears_at_once() {
+    let mut host = ready(
+        "permission-ask",
+        &[
+            ("FARMHAND_FAKE_HOLD", "1"),
+            ("FARMHAND_FAKE_INTERRUPT_OK", "1"),
+        ],
+    )
+    .await;
+    let work = add_work_profile(&mut host).await;
+    let updated = host
+        .request(
+            "farmhand.profiles.update",
+            json!({"id": work, "notify": false, "badge": false}),
+        )
+        .await
+        .outcome
+        .expect("update");
+    assert_eq!(updated["profile"]["notify"], false);
+    assert_eq!(updated["profile"]["badge"], false);
+    let (chat, _call) = work_chat_waits(&mut host, &work).await;
+    assert!(
+        !host
+            .published
+            .iter()
+            .any(|(t, _)| t == "ui.notify" || t == "ui.badge"),
+        "{:?}",
+        host.published.iter().map(|(t, _)| t).collect::<Vec<_>>()
+    );
+    // Turning the badge on shows it at once; turning it off again clears it.
+    host.request(
+        "farmhand.profiles.update",
+        json!({"id": work, "badge": true}),
+    )
+    .await
+    .outcome
+    .expect("badge on");
+    host.until(|t, v| t == "ui.badge" && v["count"] == 1).await;
+    host.published.clear();
+    let again = host
+        .request(
+            "farmhand.profiles.update",
+            json!({"id": work, "badge": false}),
+        )
+        .await
+        .outcome
+        .expect("badge off");
+    assert_eq!(
+        again["profile"]["notify"], false,
+        "the other switch is untouched"
+    );
+    host.until(|t, v| t == "ui.badge" && v.get("count").is_none())
+        .await;
+    let list = host
+        .request("farmhand.profiles.list", json!({}))
+        .await
+        .outcome
+        .expect("list");
+    let row = &list["profiles"][0];
+    assert_eq!(
+        (row["notify"].clone(), row["badge"].clone()),
+        (json!(false), json!(false))
+    );
+    host.request("farmhand.chat.stop", json!({"chatId": chat}))
+        .await;
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+/// Adds a profile whose folder says it is signed in, and returns its id.
+async fn add_profile(host: &mut Host, name: &str, signed_in: bool) -> String {
+    let folder = host.storage.join(format!("claude-{name}"));
+    std::fs::create_dir_all(&folder).expect("folder");
+    let auth = if signed_in {
+        r#"{"loggedIn":true,"loginExpiresAt":"2999-01-01T00:00:00Z"}"#
+    } else {
+        r#"{"loggedIn":false}"#
+    };
+    std::fs::write(folder.join("fake-auth.json"), auth).expect("fake auth");
+    let added = host
+        .request(
+            "farmhand.profiles.add",
+            json!({"name": name, "icon": "home", "folder": folder.display().to_string()}),
+        )
+        .await
+        .outcome
+        .expect("add");
+    added["profile"]["id"].as_str().expect("id").to_owned()
+}
+
+fn start_on(profile: &str) -> Value {
+    let mut p = start_params(&std::env::temp_dir());
+    p["profileId"] = json!(profile);
+    p
+}
+
+async fn signed_in_flag(host: &mut Host, id: &str) -> Value {
+    let list = host
+        .request("farmhand.profiles.list", json!({}))
+        .await
+        .outcome
+        .expect("list");
+    list["profiles"]
+        .as_array()
+        .expect("profiles")
+        .iter()
+        .find(|p| p["id"] == id)
+        .expect("profile")["signedIn"]
+        .clone()
+}
+
+#[tokio::test]
+async fn ac_13_a_chat_that_fails_to_sign_in_marks_only_its_profile_and_pauses_new_messages() {
+    let mut host = ready("auth-failed", &[]).await;
+    let work = add_profile(&mut host, "Work", false).await;
+    let personal = add_profile(&mut host, "Personal", true).await;
+    // Work's chat fails with "Not logged in": the host is told, and the list shows "Signed out".
+    host.request("farmhand.chat.start", start_on(&work))
+        .await
+        .outcome
+        .expect("the first chat starts: the failure comes from Claude Code");
+    let event = host
+        .until(|t, v| t == "farmhand.profile.status" && v["signedIn"] == false)
+        .await;
+    assert_eq!(event["profileId"], work.as_str());
+    assert_eq!(signed_in_flag(&mut host, &work).await, false);
+    assert_ne!(
+        signed_in_flag(&mut host, &personal).await,
+        false,
+        "Personal is not touched"
+    );
+    // Work is paused: a new message is refused with the sign-in error, nothing is started.
+    let refused = host
+        .request("farmhand.chat.start", start_on(&work))
+        .await
+        .outcome
+        .expect_err("paused");
+    assert_eq!(
+        refused.data.as_ref().and_then(|d| d["code"].as_str()),
+        Some("farmhand-claude-auth-signedOut")
+    );
+    // Personal still starts.
+    host.request("farmhand.chat.start", start_on(&personal))
+        .await
+        .outcome
+        .expect("Personal keeps running");
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+#[tokio::test]
+async fn ac_13_sign_in_again_runs_claudes_own_login_for_that_profile_and_the_chats_resume() {
+    let mut host = ready_recording("auth-failed", &[("FARMHAND_FAKE_LOGIN_MS", "150")]).await;
+    let work = add_profile(&mut host, "Work", false).await;
+    host.request("farmhand.chat.start", start_on(&work))
+        .await
+        .outcome
+        .expect("start");
+    host.until(|t, v| t == "farmhand.profile.status" && v["signedIn"] == false)
+        .await;
+    host.published.clear();
+    let first = host
+        .request("farmhand.profiles.signIn", json!({"id": work}))
+        .await
+        .outcome
+        .expect("sign in");
+    assert_eq!(first["started"], true);
+    let again = host
+        .request("farmhand.profiles.signIn", json!({"id": work}))
+        .await
+        .outcome
+        .expect("sign in twice");
+    assert_eq!(
+        again["started"], false,
+        "a second click opens no second login"
+    );
+    let done = host
+        .until(|t, v| t == "farmhand.profile.status" && v["signedIn"] == true)
+        .await;
+    assert_eq!(done["profileId"], work.as_str());
+    assert_eq!(signed_in_flag(&mut host, &work).await, true);
+    // Claude Code's own login ran with this profile's folder, byte for byte.
+    let folder = host.storage.join("claude-Work").display().to_string();
+    let record = record_of(&host);
+    assert!(
+        record.iter().any(|l| l == "login argv auth login"),
+        "{record:?}"
+    );
+    assert!(
+        record
+            .iter()
+            .any(|l| l == &format!("login env CLAUDE_CONFIG_DIR={folder}"))
+    );
+    // The paused profile takes messages again, with no restart.
+    host.request("farmhand.chat.start", start_on(&work))
+        .await
+        .outcome
+        .expect("resumed");
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+#[tokio::test]
+async fn ac_13_a_login_that_fails_leaves_the_profile_signed_out_and_says_so() {
+    let mut host = ready("auth-failed", &[("FARMHAND_FAKE_LOGIN_FAIL", "1")]).await;
+    let work = add_profile(&mut host, "Work", false).await;
+    host.request("farmhand.profiles.signIn", json!({"id": work}))
+        .await
+        .outcome
+        .expect("started");
+    let event = host
+        .until(|t, v| t == "farmhand.profile.status" && v["signInFailed"] == true)
+        .await;
+    assert_eq!(event["signedIn"], false);
+    assert!(
+        host.request("farmhand.profiles.signIn", json!({"id": "nope"}))
+            .await
+            .outcome
+            .is_err()
     );
     let _ = std::fs::remove_dir_all(&host.storage);
 }

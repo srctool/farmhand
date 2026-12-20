@@ -37,6 +37,8 @@ export interface ViewState {
   commands?: SlashCommand[];
   /** Why the last attachment was refused, shown above the prompt. */
   attachError?: string | null;
+  /** "Sign in again" is waiting for the browser, or ended without signing in (FR-37). */
+  signingIn?: "waiting" | "failed" | null;
 }
 
 /** The last part of a folder path, for the tab: `/work/demo/` is `demo`. */
@@ -57,7 +59,7 @@ const RUN_LABEL: Record<RunState | "none", string> = {
 };
 
 export function render(s: ViewState): string {
-  const banner = blocker(s.blocker);
+  const banner = blocker(s.blocker, s.signingIn);
   return `<header><h2 data-action="rename" title="Double-click to rename">${escapeHtml(s.title)}</h2>${
     RUN_LABEL[s.run] ? `<span class="chip">${RUN_LABEL[s.run]}</span>` : ""
   }${
@@ -74,14 +76,20 @@ function skeleton(): string {
 }
 
 /** F8 and F9: the two ways the chat cannot start. */
-function blocker(b: Blocker | null): string {
+function blocker(b: Blocker | null, signingIn: ViewState["signingIn"]): string {
   if (!b) return "";
   switch (b.code) {
     case ErrorCodes.claudeNotFound:
     case ErrorCodes.claudeTooOld:
       return `<div class="blocker" role="alert"><p>Farmhand needs Claude Code 2.x or newer. Install it, then press Check again.</p><a data-action="install-docs">Install Claude Code</a> <button data-action="check-again">Check again</button></div>`;
     case ErrorCodes.signedOut:
-      return `<div class="blocker" role="alert"><p>${escapeHtml(b.profile)} isn't signed in. Run \`claude\` in a terminal with this profile to sign in.</p><button data-action="copy-command" data-command="${escapeHtml(b.command)}">Copy command</button> <button data-action="check-again">Check again</button></div>`;
+      return `<div class="blocker" role="alert"><p>${escapeHtml(b.profile)} isn't signed in. Run \`claude\` in a terminal with this profile to sign in.</p><button data-action="sign-in-again" class="primary"${signingIn === "waiting" ? " disabled" : ""}>Sign in again</button> <button data-action="copy-command" data-command="${escapeHtml(b.command)}">Copy command</button> <button data-action="check-again">Check again</button>${
+        signingIn === "waiting"
+          ? '<p class="note">Waiting for the sign-in in your browser…</p>'
+          : signingIn === "failed"
+            ? '<p class="note">The sign-in did not finish. Try again.</p>'
+            : ""
+      }</div>`;
     case ErrorCodes.profileFolderMissing:
       return `<div class="blocker" role="alert"><p>The folder ${escapeHtml(b.folder)} doesn't exist.</p><button data-action="check-again">Check again</button></div>`;
   }

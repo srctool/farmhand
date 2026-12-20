@@ -445,3 +445,66 @@ test("FR-12 / at the start of the prompt opens the command list, filtered as you
   assert.equal(c.state.draft, "/review ");
   assert.doesNotMatch(render(c.state), /role="listbox"/);
 });
+
+// FR-37 / AC-13: re-sign-in per profile.
+const SIGNED_OUT = { message: "Work isn't signed in", data: { code: ErrorCodes.signedOut } };
+
+test("AC-13 a signed-out profile pauses the chat, Sign in again runs the login, and the message goes out when it is done", async () => {
+  let refuse = true;
+  const calls: Array<[string, unknown]> = [];
+  const host: ChatHost = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      calls.push([method, params]);
+      if (method === "farmhand.chat.start" && refuse) throw SIGNED_OUT;
+      if (method === "farmhand.chat.start") return { chatId: "c1", sessionId: "s1" } as T;
+      return {} as T;
+    },
+  };
+  const c = new ChatController({ host, ...OPTS });
+  c.setDraft("fix the build");
+  await c.send();
+  // Paused, not lost: the words are still in the box, with the sign-in choices.
+  assert.equal(c.state.draft, "fix the build");
+  const paused = render(c.state);
+  assert.match(paused, /isn't signed in/);
+  assert.match(paused, /data-action="sign-in-again"/);
+  await c.signInAgain();
+  assert.equal(calls.at(-1)?.[0], "farmhand.profiles.signIn");
+  assert.deepEqual(calls.at(-1)?.[1], { id: "personal" });
+  assert.match(render(c.state), /Waiting for the sign-in in your browser/);
+  // Another profile signing in changes nothing here.
+  await c.onProfileStatus({ profileId: "other", signedIn: true });
+  assert.equal(c.state.blocker?.code, ErrorCodes.signedOut);
+  // This profile is signed in again: the pause ends and the message is sent once, with no restart.
+  refuse = false;
+  await c.onProfileStatus({ profileId: "personal", signedIn: true });
+  assert.equal(c.state.blocker, null);
+  assert.equal(c.state.draft, "");
+  assert.equal(c.chatId, "c1");
+  assert.equal(calls.filter(([m]) => m === "farmhand.chat.start").length, 2);
+});
+
+test("AC-13 a turn that fails for want of a sign-in is sent again after the sign-in, once", async () => {
+  const { host, calls } = fakeHost();
+  const c = new ChatController({ host, ...OPTS });
+  c.setDraft("write the tests");
+  await c.send();
+  await c.onProfileStatus({ profileId: "personal", signedIn: false });
+  assert.equal(c.state.blocker?.code, ErrorCodes.signedOut);
+  await c.onProfileStatus({ profileId: "personal", signedIn: true });
+  await c.onProfileStatus({ profileId: "personal", signedIn: true });
+  const sends = calls.filter(([m]) => m === "farmhand.chat.send");
+  assert.equal(sends.length, 1, "sent again once, not on every status event");
+  const sent = sends[0]?.[1] as { message: { text: string } } | undefined;
+  assert.equal(sent?.message.text, "write the tests");
+});
+
+test("AC-13 a sign-in that does not finish says so and offers another try", async () => {
+  const { host } = fakeHost();
+  const c = new ChatController({ host, ...OPTS });
+  await c.onProfileStatus({ profileId: "personal", signedIn: false });
+  await c.onProfileStatus({ profileId: "personal", signedIn: false, signInFailed: true });
+  const html = render(c.state);
+  assert.match(html, /The sign-in did not finish/);
+  assert.doesNotMatch(html, /sign-in-again"[^>]*disabled/);
+});
