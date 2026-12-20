@@ -40,6 +40,8 @@ export interface SessionsListParams {
 export interface SessionsList {
   sessions: SessionSummary[];
   cursor: string | null;
+  /** With a `query`: true when older chats were checked by title only (the text budget ran out). */
+  partial?: boolean;
 }
 
 /** `farmhand.sessions.archived` row (FR-36): an archived session of any profile. */

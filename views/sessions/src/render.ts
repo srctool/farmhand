@@ -55,12 +55,29 @@ function body(state: State, now: number, profileName: string): string {
   if (state.sessions.length === 0) {
     return `<div class="empty"><p>No chats in this project yet.</p><button data-action="new-chat">New chat</button></div>`;
   }
-  const shown = filterByTitle(state.sessions, state.query);
+  const shown = filterByTitle(state.sessions, state.query, state.text.ids);
   if (shown.length === 0)
-    return `<div class="empty"><p>No chats match “${escapeHtml(state.query)}”.</p></div>`;
-  return groupFamilies(state.sessions, state.query, state.collapsed, now)
+    return state.text.pending
+      ? searchNote(state)
+      : `${searchNote(state)}<div class="empty"><p>No chats match “${escapeHtml(state.query)}”.</p></div>`;
+  return `${searchNote(state)}${groupFamilies(
+    state.sessions,
+    state.query,
+    state.collapsed,
+    now,
+    state.text.ids,
+  )
     .map((g) => `<section><h3>${escapeHtml(g.label)}</h3>${g.rows.map(row).join("")}</section>`)
-    .join("");
+    .join("")}`;
+}
+
+/** What the text search is doing, under the search box (FR-11). */
+function searchNote(state: State): string {
+  if (state.query.trim() === "") return "";
+  if (state.text.pending)
+    return `<p class="note" aria-live="polite">Searching the text of chats…</p>`;
+  if (state.text.partial) return `<p class="note">Older chats were checked by title only.</p>`;
+  return "";
 }
 
 function row({ session: s, depth, descendants, collapsed }: Row): string {

@@ -34,6 +34,7 @@ export function groupFamilies(
   query: string,
   collapsed: ReadonlySet<string>,
   now: number,
+  textMatches: ReadonlySet<string> = new Set(),
 ): FamilyGroup[] {
   const byId = new Map(sessions.map((s) => [s.id, s]));
   const parentOf = new Map<string, string>();
@@ -65,7 +66,7 @@ export function groupFamilies(
       keep?.add(id);
       for (const c of children.get(id) ?? []) addDown(c.id);
     };
-    for (const m of filterByTitle(sessions, query)) {
+    for (const m of filterByTitle(sessions, query, textMatches)) {
       addDown(m.id);
       for (let up = parentOf.get(m.id); up; up = parentOf.get(up)) keep.add(up);
     }

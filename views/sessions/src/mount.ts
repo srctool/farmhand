@@ -29,11 +29,17 @@ export function mount(
       input.setSelectionRange(input.value.length, input.value.length);
     }
   };
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
   controller.subscribe(paint);
   el.addEventListener("input", (e) => {
     if (!(e.target instanceof HTMLInputElement)) return;
     if (e.target.dataset.archived !== undefined) void controller.searchArchived(e.target.value);
-    else controller.setQuery(e.target.value);
+    else {
+      controller.setQuery(e.target.value);
+      // The text search waits for a pause in typing: it reads files.
+      if (searchTimer) clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => void controller.searchText(), 300);
+    }
   });
   el.addEventListener("click", (e) => {
     const target = e.target instanceof Element ? e.target : null;

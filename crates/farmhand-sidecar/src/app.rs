@@ -56,6 +56,8 @@ pub struct Config {
     pub extra_env: Vec<(String, String)>,
     /// The user's home (`None`: `$HOME`); the default profile's store is `<home>/.claude`.
     pub home: Option<PathBuf>,
+    /// How many bytes of chat text one list search reads (`None`: 128 MiB).
+    pub text_search_budget: Option<u64>,
 }
 
 #[derive(Default)]
@@ -162,6 +164,9 @@ fn safe_id(id: &str) -> bool {
 }
 
 /// A field id read from saved state: used in a file the chat's MCP config names, so it is checked.
+/// How many bytes of chat text one `sessions.list` search reads (FR-11).
+const TEXT_SEARCH_BUDGET: u64 = 128 * 1024 * 1024;
+
 fn field_ok(f: &str) -> bool {
     !f.is_empty() && f.len() <= 100 && f.chars().all(|c| c.is_ascii_graphic())
 }
@@ -736,6 +741,7 @@ impl App {
     pub async fn sessions_archived(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
         self.load(&ctx).await?;
         let query = params["query"].as_str().unwrap_or("").trim().to_lowercase();
+        let words = archive::words(&query);
         let desktop = self.desktop_archived();
         let profiles: Vec<(Option<String>, String)> = {
             let set = lock(&self.profiles);
@@ -785,7 +791,7 @@ impl App {
                     || folder.to_lowercase().contains(&query)
                     || store
                         .session_file(&info.id, None)
-                        .is_some_and(|f| archive::text_contains(&f, &query));
+                        .is_some_and(|f| archive::text_contains_all(&f, &words).found);
                 if !matches {
                     continue;
                 }
@@ -822,11 +828,36 @@ impl App {
             .unwrap_or_default();
         let desktop = self.desktop_archived();
         let listed = lock(&self.meta).overlay(sessions);
+        // FR-11: every word of the search is in the title, or in the messages of the chat. The text
+        // of the newest chats is read first and the reading stops at a budget, so a folder with
+        // very many chats still answers; `partial` says that older chats were checked by title only.
+        let words = archive::words(&query);
+        let store_ref = &store;
+        let mut budget = self.config.text_search_budget.unwrap_or(TEXT_SEARCH_BUDGET);
+        let mut partial = false;
         let rows: Vec<Value> = listed
             .into_iter()
             // A session archived in Claude desktop is in the Archived section, not here.
             .filter(|s| !desktop.iter().any(|d| d.session_id == s.info.id))
-            .filter(|s| query.is_empty() || s.title.to_lowercase().contains(&query))
+            .filter(|s| {
+                if words.is_empty() {
+                    return true;
+                }
+                let title = s.title.to_lowercase();
+                if words.iter().all(|w| title.contains(w.as_str())) {
+                    return true;
+                }
+                if budget == 0 {
+                    partial = true;
+                    return false;
+                }
+                let Some(file) = store_ref.session_file(&s.info.id, Some(root)) else {
+                    return false;
+                };
+                let found = archive::text_contains_all(&file, &words);
+                budget = budget.saturating_sub(found.bytes.max(1));
+                found.found
+            })
             .map(|s| {
                 let state = match active.iter().find(|c| c.session_id == s.info.id) {
                     Some(c) if c.running => "running",
@@ -836,7 +867,7 @@ impl App {
                        "lastActivity": s.info.last_time, "state": state, "parentId": s.parent})
             })
             .collect();
-        Ok(json!({"sessions": rows, "cursor": null}))
+        Ok(json!({"sessions": rows, "cursor": null, "partial": partial}))
     }
 
     /// `farmhand.sessions.get`: a window of a stored session as chat events (FR-8). Without

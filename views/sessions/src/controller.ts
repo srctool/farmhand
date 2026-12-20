@@ -27,6 +27,17 @@ export interface State {
   /** Why the last load failed, for the "Couldn't read chats for <profile>." row. */
   error: string | null;
   archived: ArchivedState;
+  /** What the text search found for `query` (FR-11). */
+  text: TextSearch;
+}
+
+export interface TextSearch {
+  /** The query the ids belong to; an answer for an older query is dropped. */
+  query: string;
+  ids: ReadonlySet<string>;
+  pending: boolean;
+  /** The sidecar stopped reading chat text at its budget: older chats were checked by title only. */
+  partial: boolean;
 }
 
 /** The Archived section (FR-36): closed until opened, then it searches across profiles. */
@@ -54,7 +65,9 @@ export class SessionsController {
     collapsed: new Set(),
     error: null,
     archived: { open: false, query: "", status: "idle", rows: [] },
+    text: { query: "", ids: new Set(), pending: false, partial: false },
   };
+  private textGeneration = 0;
   private archivedGeneration = 0;
   private listeners = new Set<(s: State) => void>();
   private readonly host: Host;
@@ -80,7 +93,7 @@ export class SessionsController {
 
   /** Sessions that match the title search. */
   visible(): SessionSummary[] {
-    return filterByTitle(this.state.sessions, this.state.query);
+    return filterByTitle(this.state.sessions, this.state.query, this.state.text.ids);
   }
 
   /** (Re)loads profiles and the current profile's sessions. */
@@ -110,8 +123,40 @@ export class SessionsController {
     this.set({ collapsed: next });
   }
 
+  /** Titles filter at once; the text of the chats is asked from the sidecar after (FR-11). */
   setQuery(query: string): void {
-    this.set({ query });
+    this.set({ query, text: { query, ids: new Set(), pending: false, partial: false } });
+  }
+
+  /** Asks the sidecar which chats hold the words in their text. Call it a moment after typing stops. */
+  async searchText(): Promise<void> {
+    const { query, current } = this.state;
+    const generation = ++this.textGeneration;
+    if (query.trim() === "") {
+      this.set({ text: { query, ids: new Set(), pending: false, partial: false } });
+      return;
+    }
+    this.set({ text: { query, ids: new Set(), pending: true, partial: false } });
+    try {
+      const r = await this.host.call<SessionsList>("farmhand.sessions.list", {
+        root: this.root,
+        profileId: current,
+        query,
+      });
+      if (generation !== this.textGeneration) return;
+      this.set({
+        text: {
+          query,
+          ids: new Set(r.sessions.map((s) => s.id)),
+          pending: false,
+          partial: r.partial === true,
+        },
+      });
+    } catch {
+      // The titles still filter; only the text search is missing.
+      if (generation === this.textGeneration)
+        this.set({ text: { query, ids: new Set(), pending: false, partial: false } });
+    }
   }
 
   /** FR-20: switch profile from the list; a running chat keeps its own profile. */
