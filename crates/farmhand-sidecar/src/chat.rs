@@ -116,6 +116,8 @@ pub struct ChatInfo {
     pub session_id: String,
     pub root: PathBuf,
     pub profile_id: Option<String>,
+    /// The Croft field whose sprouts' tools the chat's MCP config lists (FR-28).
+    pub field: Option<String>,
     pub running: bool,
 }
 
@@ -125,6 +127,8 @@ pub struct ChatSpec {
     pub root: PathBuf,
     /// The Farmhand profile id the chat belongs to (kept so a restore can put it back).
     pub profile_id: Option<String>,
+    /// The Croft field the chat was pinned to when it was made (FR-28).
+    pub field: Option<String>,
     /// The profile's `CLAUDE_CONFIG_DIR` (`None` = unset, the default profile).
     pub config_dir: Option<String>,
     pub model: Option<String>,
@@ -142,6 +146,7 @@ impl ChatSpec {
         ChatSpec {
             root,
             profile_id: None,
+            field: None,
             config_dir: None,
             model: None,
             effort: None,
@@ -340,6 +345,7 @@ impl ChatManager {
                 session_id: c.session_id.clone(),
                 root: c.spec.root.clone(),
                 profile_id: c.spec.profile_id.clone(),
+                field: c.spec.field.clone(),
                 running: c.process.is_some(),
             })
             .collect();

@@ -156,6 +156,11 @@ fn safe_id(id: &str) -> bool {
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+/// A field id read from saved state: used in a file the chat's MCP config names, so it is checked.
+fn field_ok(f: &str) -> bool {
+    !f.is_empty() && f.len() <= 100 && f.chars().all(|c| c.is_ascii_graphic())
+}
+
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -271,11 +276,18 @@ impl App {
         ctx: &Context,
         params: &Value,
         chat_key: &str,
+        pinned_field: Option<&str>,
     ) -> Result<ChatSpec, RpcError> {
         let root = params["root"].as_str().ok_or_else(|| invalid("root"))?;
         let mut spec = ChatSpec::new(PathBuf::from(root));
-        spec.profile_id = params["profileId"].as_str().map(str::to_owned);
-        spec.config_dir = self.config_dir(params["profileId"].as_str())?;
+        // FR-27: a chat started without a profile gets the profile being shown.
+        self.load(ctx).await?;
+        let profile_id = params["profileId"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| lock(&self.profiles).current().map(|p| p.id.clone()));
+        spec.config_dir = self.config_dir(profile_id.as_deref())?;
+        spec.profile_id = profile_id;
         let options = Options {
             model: params["model"].as_str().map(str::to_owned),
             effort: params["effort"].as_str().and_then(Effort::parse),
@@ -296,10 +308,14 @@ impl App {
         spec.effort = command.effort;
         spec.permission_mode = command.permission_mode;
         let storage = self.storage(ctx).await?;
-        let field = ctx
-            .initialize_params()
-            .map(|i| i.field.id.clone())
-            .unwrap_or_default();
+        // FR-28: the field is the one the chat was made in; a restored chat keeps its own, so a
+        // window switch never widens its tools.
+        let field = pinned_field.map(str::to_owned).unwrap_or_else(|| {
+            ctx.initialize_params()
+                .map(|i| i.field.id.clone())
+                .unwrap_or_default()
+        });
+        spec.field = Some(field.clone());
         let croft = self
             .config
             .croft
@@ -325,7 +341,7 @@ impl App {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos())
         );
-        let spec = self.spec(&ctx, &params, &key).await?;
+        let spec = self.spec(&ctx, &params, &key, None).await?;
         let (chat, session) = {
             let mut guard = self.manager(claude);
             let manager = guard.as_mut().ok_or_else(|| invalid("manager"))?;
@@ -349,7 +365,7 @@ impl App {
             .map_err(|e| rpc_error("farmhand-chat-message-unsupported", format!("{e:?}")))?;
         let chat = match (params["chatId"].as_str(), params["sessionId"].as_str()) {
             (Some(chat), _) => chat.to_owned(),
-            (None, Some(session)) => self.chat_for_session(&ctx, &params, session).await?,
+            (None, Some(session)) => self.chat_for_session(&ctx, &params, session, None).await?,
             (None, None) => return Err(invalid("chatId or sessionId")),
         };
         self.bridge.chat_started(&chat);
@@ -368,6 +384,7 @@ impl App {
         ctx: &Context,
         params: &Value,
         session: &str,
+        pinned_field: Option<&str>,
     ) -> Result<String, RpcError> {
         if !safe_id(session) {
             return Err(invalid("sessionId"));
@@ -379,7 +396,9 @@ impl App {
             return Ok(chat);
         }
         let claude = self.claude()?;
-        let spec = self.spec(ctx, params, &format!("open-{session}")).await?;
+        let spec = self
+            .spec(ctx, params, &format!("open-{session}"), pinned_field)
+            .await?;
         let mut guard = self.manager(claude);
         let manager = guard.as_mut().ok_or_else(|| invalid("manager"))?;
         Ok(manager.open(spec, session))
@@ -398,6 +417,7 @@ impl App {
                     "sessionId": c.session_id,
                     "root": c.root.display().to_string(),
                     "profileId": c.profile_id,
+                    "field": c.field,
                     "running": c.running,
                 })
             })
@@ -425,7 +445,8 @@ impl App {
             if safe_id(session) {
                 let p = json!({"root": root, "profileId": saved["profileId"]});
                 // A profile or folder that is gone is skipped; the others still come back.
-                let _ = self.chat_for_session(&ctx, &p, session).await;
+                let field = saved["field"].as_str().filter(|f| field_ok(f));
+                let _ = self.chat_for_session(&ctx, &p, session, field).await;
             }
         }
         Ok(Value::Null)
