@@ -218,6 +218,27 @@ export class SessionsController {
     if (this.state.archived.open) await this.loadArchived();
   }
 
+  /**
+   * A chat started, waited, finished or stopped (`farmhand.chat.state`): marks the rows again from
+   * the sidecar's live chats (FR-14). A cheap in-memory call, so it is not debounced.
+   */
+  async onChatState(): Promise<void> {
+    try {
+      const live = await this.host.call<{
+        chats: Array<{ sessionId: string; state: "running" | "waiting" }>;
+      }>("farmhand.chat.running", {});
+      const byId = new Map(live.chats.map((c) => [c.sessionId, c.state]));
+      this.set({
+        sessions: this.state.sessions.map((s) => {
+          const state = byId.get(s.id) ?? "idle";
+          return s.state === state ? s : { ...s, state };
+        }),
+      });
+    } catch {
+      // The marks stay as they were; the next event or reload corrects them.
+    }
+  }
+
   /** The store changed (a terminal chat, a new message): reload quietly, keeping what is shown. */
   async onChanged(): Promise<void> {
     const generation = ++this.generation;

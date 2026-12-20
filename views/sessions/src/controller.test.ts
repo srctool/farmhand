@@ -381,3 +381,32 @@ test("FR-11 an answer for an older search is dropped and a failed text search ke
   await c.searchText();
   assert.equal(render(c.state, NOW).includes("Searching"), false);
 });
+
+test("FR-14 a chat state event marks the rows that run or wait, and clears the ones that finished", async () => {
+  const data: Record<string, SessionSummary[]> = {
+    personal: [sess("a", "One", 0), sess("b", "Two", 1, { state: "running" })],
+  };
+  let live: Array<{ sessionId: string; state: string }> = [
+    { sessionId: "a", state: "waiting" },
+    { sessionId: "b", state: "running" },
+  ];
+  const base = fakeHost(data);
+  const host: Host = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      if (method === "farmhand.chat.running") return { chats: live, waiting: 1 } as T;
+      return base.host.call<T>(method, params);
+    },
+  };
+  const c = new SessionsController({ host, root: "/p" });
+  await c.load();
+  await c.onChatState();
+  const html = render(c.state, NOW);
+  assert.match(html, /data-id="a"[^>]*data-state="waiting"/);
+  assert.match(html, /data-id="b"[^>]*data-state="running"/);
+  live = [];
+  await c.onChatState();
+  assert.deepEqual(
+    c.state.sessions.map((s) => s.state),
+    ["idle", "idle"],
+  );
+});
