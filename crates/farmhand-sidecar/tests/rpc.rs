@@ -1316,3 +1316,135 @@ async fn ac_11_remote_control_in_work_only_opens_a_work_folder_and_not_a_persona
     assert!(missing.outcome.is_err());
     let _ = std::fs::remove_dir_all(&host.storage);
 }
+
+#[tokio::test]
+async fn fr_36_archived_lists_both_sources_across_profiles_and_searches_title_folder_and_text() {
+    let mut host = ready("simple-reply", &[]).await;
+    let storage = host.storage.clone();
+    let work_cfg = storage.join("work-claude");
+    let saved = json!({"version": 1, "next_id": 3, "current": "p1", "profiles": [
+        {"id": "p1", "name": "Personal", "icon": "", "folder": null, "folders": []},
+        {"id": "p2", "name": "Work", "icon": "", "folder": work_cfg.display().to_string(), "folders": []}]});
+    std::fs::create_dir_all(&storage).expect("storage");
+    std::fs::write(storage.join("profiles.json"), saved.to_string()).expect("profiles");
+    seed_sessions(
+        &host,
+        "/work/app",
+        &[
+            ("s1", "plan the zebra migration", "2026-12-01T10:00:00Z"),
+            ("s2", "write docs", "2026-12-02T10:00:00Z"),
+            ("s3", "still active", "2026-12-03T10:00:00Z"),
+        ],
+    );
+    // A session of the Work profile, in its own config folder.
+    let work_dir = work_cfg
+        .join("projects")
+        .join(farmhand_core::store::encode_project_key("/clients/shop"));
+    std::fs::create_dir_all(&work_dir).expect("work project");
+    let line = json!({"type": "user", "cwd": "/clients/shop", "timestamp": "2026-12-04T10:00:00Z",
+        "message": {"role": "user", "content": "invoice export"}});
+    std::fs::write(work_dir.join("s4.jsonl"), format!("{line}\n")).expect("s4");
+    // Claude desktop's record archives s2 (read-only); Farmhand archives s1 and s4.
+    let rec = storage.join("home/Library/Application Support/Claude/claude-code-sessions/acct/org");
+    std::fs::create_dir_all(&rec).expect("records");
+    std::fs::write(
+        rec.join("local_x.json"),
+        json!({"isArchived": true, "cliSessionId": "s2", "title": "Docs from desktop",
+               "cwd": "/work/app", "prompt": "PRIVATE"})
+        .to_string(),
+    )
+    .expect("record");
+    for id in ["s1", "s4"] {
+        host.request(
+            "farmhand.sessions.archive",
+            json!({"id": id, "archived": true}),
+        )
+        .await
+        .outcome
+        .expect("archive");
+    }
+    let archived = |q: Value| json!({"query": q});
+    let ids = |r: &Value| -> Vec<String> {
+        r["sessions"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .filter_map(|s| s["id"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let all = host
+        .request("farmhand.sessions.archived", archived(json!(null)))
+        .await
+        .outcome
+        .expect("archived");
+    assert_eq!(
+        ids(&all),
+        ["s4", "s2", "s1"],
+        "newest first, across both profiles"
+    );
+    let by_id = |id: &str| {
+        all["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(by_id("s4")["profileName"], "Work");
+    assert_eq!(by_id("s4")["folder"], "/clients/shop");
+    assert_eq!(by_id("s2")["source"], "desktop");
+    assert_eq!(by_id("s1")["source"], "farmhand");
+    assert!(
+        !all.to_string().contains("PRIVATE"),
+        "only five facts are read from desktop"
+    );
+    for (query, want) in [
+        ("zebra", vec!["s1"]),   // text of the first message
+        ("INVOICE", vec!["s4"]), // text, any case
+        ("clients", vec!["s4"]), // folder
+        ("docs", vec!["s2"]),    // title
+        ("nothing like this", vec![]),
+    ] {
+        let r = host
+            .request("farmhand.sessions.archived", archived(json!(query)))
+            .await
+            .outcome
+            .expect("search");
+        assert_eq!(ids(&r), want, "{query}");
+    }
+    // Archived sessions leave the normal list; the active one stays.
+    let list = host
+        .request(
+            "farmhand.sessions.list",
+            json!({"root": "/work/app", "profileId": "p1"}),
+        )
+        .await
+        .outcome
+        .expect("list");
+    assert_eq!(ids(&list), ["s3"]);
+    // Bringing one back puts it in the list again; the desktop one is only read, never changed.
+    host.request(
+        "farmhand.sessions.archive",
+        json!({"id": "s1", "archived": false}),
+    )
+    .await
+    .outcome
+    .expect("unarchive");
+    let list = host
+        .request(
+            "farmhand.sessions.list",
+            json!({"root": "/work/app", "profileId": "p1"}),
+        )
+        .await
+        .outcome
+        .expect("list");
+    assert_eq!(ids(&list), ["s3", "s1"]);
+    assert!(
+        std::fs::read_to_string(rec.join("local_x.json"))
+            .expect("record")
+            .contains("PRIVATE"),
+        "Claude desktop's file is untouched"
+    );
+    let _ = std::fs::remove_dir_all(&host.storage);
+}

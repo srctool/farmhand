@@ -4,6 +4,8 @@
 /** The session list's state and its calls to the sidecar (F2: FR-9 to FR-11, FR-20). */
 
 import type {
+  ArchivedList,
+  ArchivedSession,
   Host,
   Profile,
   ProfilesList,
@@ -24,6 +26,15 @@ export interface State {
   collapsed: ReadonlySet<string>;
   /** Why the last load failed, for the "Couldn't read chats for <profile>." row. */
   error: string | null;
+  archived: ArchivedState;
+}
+
+/** The Archived section (FR-36): closed until opened, then it searches across profiles. */
+export interface ArchivedState {
+  open: boolean;
+  query: string;
+  status: "idle" | "loading" | "ready" | "error";
+  rows: ArchivedSession[];
 }
 
 export interface Options {
@@ -42,7 +53,9 @@ export class SessionsController {
     query: "",
     collapsed: new Set(),
     error: null,
+    archived: { open: false, query: "", status: "idle", rows: [] },
   };
+  private archivedGeneration = 0;
   private listeners = new Set<(s: State) => void>();
   private readonly host: Host;
   private readonly root: string;
@@ -121,6 +134,43 @@ export class SessionsController {
   async pin(id: string, pinned: boolean): Promise<void> {
     await this.host.call("farmhand.sessions.pin", { id, pinned });
     this.set({ sessions: this.state.sessions.map((s) => (s.id === id ? { ...s, pinned } : s)) });
+  }
+
+  /** Opens or closes the Archived section; opening loads it. */
+  async toggleArchived(): Promise<void> {
+    const open = !this.state.archived.open;
+    this.set({ archived: { ...this.state.archived, open } });
+    if (open) await this.loadArchived();
+  }
+
+  /** FR-36: search by title, folder and text, across every profile. */
+  async searchArchived(query: string): Promise<void> {
+    this.set({ archived: { ...this.state.archived, query } });
+    await this.loadArchived();
+  }
+
+  async loadArchived(): Promise<void> {
+    const generation = ++this.archivedGeneration;
+    const { query } = this.state.archived;
+    this.set({ archived: { ...this.state.archived, status: "loading" } });
+    try {
+      const r = await this.host.call<ArchivedList>("farmhand.sessions.archived", {
+        query: query.trim() || undefined,
+      });
+      if (generation === this.archivedGeneration)
+        this.set({ archived: { ...this.state.archived, status: "ready", rows: r.sessions } });
+    } catch {
+      if (generation === this.archivedGeneration)
+        this.set({ archived: { ...this.state.archived, status: "error", rows: [] } });
+    }
+  }
+
+  /** Archives a session of the list, or brings an archived one back. Desktop's own are left alone. */
+  async archive(id: string, archived: boolean): Promise<void> {
+    await this.host.call("farmhand.sessions.archive", { id, archived });
+    if (archived) this.set({ sessions: this.state.sessions.filter((s) => s.id !== id) });
+    await this.onChanged();
+    if (this.state.archived.open) await this.loadArchived();
   }
 
   /** The store changed (a terminal chat, a new message): reload quietly, keeping what is shown. */

@@ -6,6 +6,7 @@
 //! The modules are the units named in `docs/design/02 - Architecture.md`. They are empty until
 //! M1 (work items M1-1, M1-2, M1-4, M1-8); M0 only settles the facts they depend on.
 
+pub mod archive;
 pub mod claude;
 pub mod mcp;
 pub mod options;

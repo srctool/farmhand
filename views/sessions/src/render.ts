@@ -3,6 +3,7 @@
 
 /** F2 as an HTML string: one function of the state, so every state is testable (04 - UI Specification › States). */
 
+import type { ArchivedSession } from "@srctool/farmhand-protocol";
 import type { State } from "./controller.js";
 import { escapeHtml, filterByTitle } from "./model.js";
 import { groupFamilies, type Row } from "./tree.js";
@@ -16,7 +17,32 @@ export function render(state: State, now: number): string {
     profile?.icon ?? "",
   )} ${name}</button><button data-action="new-chat">New chat</button>
 <input type="search" placeholder="Search chats" value="${escapeHtml(state.query)}" aria-label="Search chats"></header>`;
-  return `${header}<div class="list">${body(state, now, name)}</div>`;
+  return `${header}<div class="list">${body(state, now, name)}</div>${archivedSection(state)}`;
+}
+
+/** The Archived section: a closed heading, or a search box and the rows of every profile. */
+function archivedSection(state: State): string {
+  const a = state.archived;
+  const heading = `<h3><button data-action="toggle-archived" aria-expanded="${a.open}">${a.open ? "▾" : "▸"} Archived</button></h3>`;
+  if (!a.open) return `<section class="archived">${heading}</section>`;
+  const rows =
+    a.status === "loading" && a.rows.length === 0
+      ? `<div class="skeleton" aria-busy="true"><div class="row skeleton-row"></div></div>`
+      : a.status === "error"
+        ? `<div class="error" role="alert"><p>Couldn't read archived chats.</p><button data-action="retry-archived">Retry</button></div>`
+        : a.rows.length === 0
+          ? `<div class="empty"><p>${a.query.trim() ? `No archived chats match “${escapeHtml(a.query)}”.` : "No archived chats."}</p></div>`
+          : a.rows.map(archivedRow).join("");
+  return `<section class="archived">${heading}<input type="search" data-archived placeholder="Search archived chats" value="${escapeHtml(a.query)}" aria-label="Search archived chats"><div class="list">${rows}</div></section>`;
+}
+
+function archivedRow(s: ArchivedSession): string {
+  const folder = s.folder.split(/[\\/]/).filter(Boolean).pop() ?? s.folder;
+  const back =
+    s.source === "farmhand"
+      ? `<button data-action="unarchive" data-id="${escapeHtml(s.id)}">Bring back</button>`
+      : `<span class="chip" title="Archived in Claude desktop; bring it back there">Claude desktop</span>`;
+  return `<div class="row archived-row" role="button" tabindex="0" data-id="${escapeHtml(s.id)}" data-profile="${escapeHtml(s.profileId ?? "")}"><span class="title">${escapeHtml(s.title)}</span><span class="chip">${escapeHtml(s.profileName)}</span><span class="folder" title="${escapeHtml(s.folder)}">${escapeHtml(folder)}</span>${back}</div>`;
 }
 
 function body(state: State, now: number, profileName: string): string {

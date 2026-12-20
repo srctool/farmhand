@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Host, SessionSummary } from "@srctool/farmhand-protocol";
+import type { ArchivedSession, Host, SessionSummary } from "@srctool/farmhand-protocol";
 import { SessionsController } from "./controller.js";
 import { render } from "./render.js";
 
@@ -210,5 +210,101 @@ test("an older, slower load never overwrites a newer one", async () => {
   assert.deepEqual(
     c.state.sessions.map((s) => s.id),
     ["new"],
+  );
+});
+
+const ARCHIVED: ArchivedSession[] = [
+  {
+    id: "o1",
+    profileId: "work",
+    profileName: "Work",
+    title: "Old <i>invoice</i> export",
+    folder: "/clients/shop",
+    lastActivity: null,
+    source: "farmhand",
+  },
+  {
+    id: "o2",
+    profileId: "personal",
+    profileName: "Personal",
+    title: "Docs from desktop",
+    folder: "/work/app",
+    lastActivity: null,
+    source: "desktop",
+  },
+];
+
+function archivedHost() {
+  const base = fakeHost(STORE);
+  const seen: unknown[] = [];
+  const host: Host = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      if (method === "farmhand.sessions.archived") {
+        seen.push(params);
+        const q = ((params as { query?: string }).query ?? "").toLowerCase();
+        return {
+          sessions: ARCHIVED.filter((a) => !q || a.title.toLowerCase().includes(q)),
+        } as T;
+      }
+      return base.host.call<T>(method, params);
+    },
+  };
+  return { host, calls: base.calls, seen };
+}
+
+test("FR-36 the Archived section is closed until opened, then lists every profile's archived chats", async () => {
+  const { host } = archivedHost();
+  const c = new SessionsController({ host, root: "/p" });
+  await c.load();
+  let html = render(c.state, NOW);
+  assert.match(html, /aria-expanded="false">▸ Archived/);
+  assert.doesNotMatch(html, /Old/);
+  await c.toggleArchived();
+  html = render(c.state, NOW);
+  assert.match(html, /Old &lt;i&gt;invoice&lt;\/i&gt; export/, "titles are escaped");
+  assert.match(html, /chip">Work</);
+  assert.match(html, /chip">Personal</);
+  assert.match(html, /title="\/clients\/shop">shop</);
+});
+
+test("FR-36 a chat archived in Farmhand can be brought back; one from Claude desktop only says where", async () => {
+  const { host } = archivedHost();
+  const c = new SessionsController({ host, root: "/p" });
+  await c.toggleArchived();
+  const html = render(c.state, NOW);
+  assert.equal((html.match(/data-action="unarchive"/g) ?? []).length, 1);
+  assert.match(html, /data-id="o1" data-profile="work"/);
+  assert.match(html, /Claude desktop/);
+});
+
+test("FR-36 searching asks the sidecar, and an empty result and a failure have their own text", async () => {
+  const { host, seen } = archivedHost();
+  const c = new SessionsController({ host, root: "/p" });
+  await c.toggleArchived();
+  await c.searchArchived("invoice");
+  assert.deepEqual(seen.at(-1), { query: "invoice" });
+  assert.equal(c.state.archived.rows.length, 1);
+  await c.searchArchived("zzz");
+  assert.match(render(c.state, NOW), /No archived chats match “zzz”/);
+  const failing = fakeHost(STORE, new Set(["farmhand.sessions.archived"]));
+  const f = new SessionsController({ host: failing.host, root: "/p" });
+  await f.toggleArchived();
+  assert.match(render(f.state, NOW), /Couldn't read archived chats/);
+});
+
+test("FR-36 archiving asks the sidecar, then reloads the list, and the section when it is open", async () => {
+  const { host, calls } = archivedHost();
+  const c = new SessionsController({ host, root: "/p" });
+  await c.load();
+  await c.toggleArchived();
+  calls.length = 0;
+  await c.archive("a", true);
+  const order = calls.map(([m]) => m);
+  assert.deepEqual(calls[0], ["farmhand.sessions.archive", { id: "a", archived: true }]);
+  assert.ok(order.indexOf("farmhand.sessions.list") > 0, "the list is reloaded after");
+  assert.equal(
+    c.state.sessions.some((s) => s.id === "a"),
+    true,
+    "the sidecar decides what the list holds",
   );
 });

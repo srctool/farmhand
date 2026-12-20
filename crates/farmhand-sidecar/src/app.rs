@@ -35,6 +35,7 @@ use crate::meta::MetaStore;
 use crate::permission::{Answer, Decision, PermissionBridge, Request};
 use crate::remote::{Remote, State as RemoteState};
 use crate::wire;
+use farmhand_core::archive::{self, DesktopArchived};
 
 /// The MCP tool Claude Code asks before a tool runs (FH-2).
 pub const PERMISSION_TOOL: &str = "farmhand_permission";
@@ -75,6 +76,8 @@ pub struct App {
     profiles: Mutex<ProfileSet>,
     meta: Mutex<MetaStore>,
     remote: Mutex<Remote>,
+    /// Claude desktop's archived records, read at most every 30 seconds (FR-36).
+    desktop: Mutex<Option<(u64, Vec<DesktopArchived>)>>,
     status: Mutex<StatusCache>,
     loaded: Mutex<bool>,
     out: UnboundedSender<Notice>,
@@ -188,6 +191,7 @@ impl App {
             profiles: Mutex::new(ProfileSet::new()),
             meta: Mutex::new(MetaStore::new()),
             remote: Mutex::new(Remote::default()),
+            desktop: Mutex::new(None),
             status: Mutex::new(StatusCache::default()),
             loaded: Mutex::new(false),
             out,
@@ -694,6 +698,110 @@ impl App {
             .map_err(|e| rpc_error("farmhand-profile-folder-missing", e.to_string()))
     }
 
+    /// Claude desktop's archived sessions: read-only, optional, cached for 30 seconds. Where it
+    /// keeps them is the macOS place found in M0-5; elsewhere there is none.
+    fn desktop_archived(&self) -> Vec<DesktopArchived> {
+        let now = now_secs();
+        let mut cache = lock(&self.desktop);
+        if let Some((at, rows)) = cache.as_ref()
+            && now.saturating_sub(*at) < 30
+        {
+            return rows.clone();
+        }
+        let dir = self
+            .home()
+            .join("Library/Application Support/Claude/claude-code-sessions");
+        let rows = archive::read_desktop(&dir);
+        *cache = Some((now, rows.clone()));
+        rows
+    }
+
+    /// `farmhand.sessions.archive`: archives or brings back a session in Farmhand's own settings.
+    /// A session archived in Claude desktop is only ever read; it is brought back there.
+    pub async fn sessions_archive(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        let id = params["id"]
+            .as_str()
+            .filter(|i| safe_id(i))
+            .ok_or_else(|| invalid("id"))?;
+        let archived = params["archived"]
+            .as_bool()
+            .ok_or_else(|| invalid("archived"))?;
+        lock(&self.meta).archive(id, archived);
+        self.persist(&ctx).await;
+        Ok(json!({}))
+    }
+
+    /// `farmhand.sessions.archived`: archived sessions of every profile, by title, folder or text.
+    pub async fn sessions_archived(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        let query = params["query"].as_str().unwrap_or("").trim().to_lowercase();
+        let desktop = self.desktop_archived();
+        let profiles: Vec<(Option<String>, String)> = {
+            let set = lock(&self.profiles);
+            if set.profiles().is_empty() {
+                vec![(None, "Default".to_owned())]
+            } else {
+                set.profiles()
+                    .iter()
+                    .map(|p| (Some(p.id.clone()), p.name.clone()))
+                    .collect()
+            }
+        };
+        let storage = self.storage(&ctx).await?;
+        let mut rows: Vec<(Option<String>, Value)> = Vec::new();
+        for (profile, name) in profiles {
+            let cache = storage.join(format!(
+                "index-{}.json",
+                profile
+                    .as_deref()
+                    .map_or_else(|| "default".to_owned(), |p| p.replace(['/', '\\'], "_"))
+            ));
+            // A profile whose folder cannot be read has nothing to list; the others still do.
+            let Ok(store) = self.store_for(profile.as_deref(), Some(cache)) else {
+                continue;
+            };
+            let Ok(sessions) = store.list(None) else {
+                continue;
+            };
+            for info in sessions {
+                let (mine, hidden, title) = {
+                    let meta = lock(&self.meta);
+                    let m = meta.get(&info.id);
+                    (m.archived, m.hidden, m.title)
+                };
+                let from_desktop = desktop.iter().find(|d| d.session_id == info.id);
+                if hidden || !(mine || from_desktop.is_some()) {
+                    continue;
+                }
+                let title = title.unwrap_or_else(|| info.title.clone());
+                let folder = info
+                    .cwd
+                    .clone()
+                    .or_else(|| from_desktop.and_then(|d| d.cwd.clone()))
+                    .unwrap_or_default();
+                let matches = query.is_empty()
+                    || title.to_lowercase().contains(&query)
+                    || folder.to_lowercase().contains(&query)
+                    || store
+                        .session_file(&info.id, None)
+                        .is_some_and(|f| archive::text_contains(&f, &query));
+                if !matches {
+                    continue;
+                }
+                rows.push((
+                    info.last_time.clone(),
+                    json!({"id": info.id, "profileId": profile, "profileName": name,
+                           "title": title, "folder": folder, "lastActivity": info.last_time,
+                           "source": if mine { "farmhand" } else { "desktop" }}),
+                ));
+            }
+        }
+        rows.sort_by(|a, b| b.0.cmp(&a.0));
+        rows.truncate(500);
+        Ok(json!({"sessions": rows.into_iter().map(|r| r.1).collect::<Vec<_>>()}))
+    }
+
     /// `farmhand.sessions.list`: the store's sessions for a folder, with renames, pins and parents applied.
     pub async fn sessions_list(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
         self.load(&ctx).await?;
@@ -712,9 +820,12 @@ impl App {
             .as_ref()
             .map(ChatManager::infos)
             .unwrap_or_default();
+        let desktop = self.desktop_archived();
         let listed = lock(&self.meta).overlay(sessions);
         let rows: Vec<Value> = listed
             .into_iter()
+            // A session archived in Claude desktop is in the Archived section, not here.
+            .filter(|s| !desktop.iter().any(|d| d.session_id == s.info.id))
             .filter(|s| query.is_empty() || s.title.to_lowercase().contains(&query))
             .map(|s| {
                 let state = match active.iter().find(|c| c.session_id == s.info.id) {
@@ -981,6 +1092,8 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     route!("farmhand.sessions.get", sessions_get);
     route!("farmhand.sessions.rename", sessions_rename);
     route!("farmhand.sessions.pin", sessions_pin);
+    route!("farmhand.sessions.archive", sessions_archive);
+    route!("farmhand.sessions.archived", sessions_archived);
     route!("farmhand.chat.start", chat_start);
     route!("farmhand.chat.send", chat_send);
     route!("farmhand.chat.stop", chat_stop);
