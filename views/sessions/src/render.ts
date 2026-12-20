@@ -15,7 +15,11 @@ export function render(state: State, now: number): string {
   const name = escapeHtml(profile?.name ?? "Profile");
   const header = `<header><button data-action="profile-menu" aria-haspopup="menu">${escapeHtml(
     profile?.icon ?? "",
-  )} ${name}</button><button data-action="new-chat">New chat</button>
+  )} ${name}${
+    profile?.signedIn === false
+      ? ' <span class="badge" data-badge="signed-out">Signed out</span>'
+      : ""
+  }</button><button data-action="new-chat">New chat</button>
 <input type="search" placeholder="Search chats" value="${escapeHtml(state.query)}" aria-label="Search chats"></header>`;
   return `${header}<div class="list">${body(state, now, name)}</div>${archivedSection(state)}`;
 }

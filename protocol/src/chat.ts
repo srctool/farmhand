@@ -31,6 +31,14 @@ export type ChatEvent =
   | { kind: "usage"; inputTokens: number; outputTokens: number; contextPercent: number | null }
   | { kind: "unsupported"; raw: string };
 
+/** The event `farmhand.profile.status`: a profile's sign-in changed (FR-37). */
+export interface ProfileStatusEvent {
+  profileId: string;
+  signedIn: boolean;
+  /** Set when "Sign in again" ended without signing in. */
+  signInFailed?: boolean;
+}
+
 export type RunState = "starting" | "running" | "waiting" | "idle" | "exited";
 
 export interface ChatStateEvent {

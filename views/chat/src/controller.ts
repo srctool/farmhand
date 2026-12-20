@@ -9,7 +9,9 @@ import {
   type ChatStateEvent,
   ErrorCodes,
   type PermissionAnswer,
+  type ProfileStatusEvent,
   type RunState,
+  type UserMessage,
 } from "@srctool/farmhand-protocol";
 import { buildMessage } from "./prompt.js";
 import type { Blocker, ViewState } from "./render.js";
@@ -45,6 +47,10 @@ export class ChatController {
   private listeners = new Set<(s: ViewState) => void>();
   private readonly o: Options;
   private knownPaths = new Set<string>();
+  /** The message last sent, kept so a turn that failed for want of a sign-in can be sent again. */
+  private lastMessage: UserMessage | null = null;
+  /** Set while the chat is paused for a sign-in: the next sign-in sends `lastMessage` again. */
+  private resendOnSignIn = false;
 
   constructor(o: Options) {
     this.o = o;
@@ -103,6 +109,11 @@ export class ChatController {
     const message = buildMessage(this.state.draft, this.knownPaths);
     if (!message) return;
     this.set({ draft: "", exited: null, blocker: null });
+    await this.deliver(message);
+  }
+
+  private async deliver(message: UserMessage): Promise<void> {
+    this.lastMessage = message;
     try {
       if (this.chatId === null) {
         const started = await this.o.host.call<{ chatId: string; sessionId: string }>(
@@ -119,7 +130,47 @@ export class ChatController {
       }
     } catch (e) {
       // Keep what the user wrote: a refused send must not lose the message.
-      this.set({ draft: message.text, blocker: this.blockerFor(e), run: "idle" });
+      const blocker = this.blockerFor(e);
+      this.resendOnSignIn = blocker?.code === ErrorCodes.signedOut;
+      this.set({ draft: message.text, blocker, run: "idle" });
+    }
+  }
+
+  /**
+   * The profile's sign-in changed (`farmhand.profile.status`, FR-37). Signed out: this chat is
+   * paused, kept as it is. Signed in again: the pause ends and the message that did not get an
+   * answer is sent again, with no restart. Other profiles' events are not this chat's.
+   */
+  async onProfileStatus(e: ProfileStatusEvent): Promise<void> {
+    if (e.profileId !== this.o.profileId) return;
+    if (e.signInFailed) {
+      this.set({ signingIn: "failed" });
+    } else if (!e.signedIn) {
+      // A turn that was running when the sign-in failed has no answer: it is the one to resend.
+      this.resendOnSignIn = this.resendOnSignIn || this.lastMessage !== null;
+      this.set({
+        blocker: this.blockerFor({ data: { code: ErrorCodes.signedOut } }),
+        signingIn: null,
+      });
+    } else {
+      this.set({ blocker: null, signingIn: null });
+      const message = this.lastMessage;
+      if (this.resendOnSignIn && message) {
+        this.resendOnSignIn = false;
+        // The draft holds the same text when the send was refused: it is sent now, not twice.
+        if (this.state.draft === message.text) this.set({ draft: "" });
+        await this.deliver(message);
+      }
+    }
+  }
+
+  /** "Sign in again": Claude Code's own login opens in the browser; the answer is the status event. */
+  async signInAgain(): Promise<void> {
+    this.set({ signingIn: "waiting" });
+    try {
+      await this.o.host.call("farmhand.profiles.signIn", { id: this.o.profileId });
+    } catch {
+      this.set({ signingIn: "failed" });
     }
   }
 
