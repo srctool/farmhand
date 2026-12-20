@@ -11,6 +11,7 @@ pub mod mcp;
 pub mod options;
 pub mod outputs;
 pub mod profiles;
+pub mod remote;
 pub mod store;
 pub mod stream;
 pub mod transcript;

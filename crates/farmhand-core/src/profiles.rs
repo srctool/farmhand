@@ -41,6 +41,8 @@ pub struct Profile {
     pub folder: Option<String>,
     /// This profile's own project folders (FH-10); only these are reachable by its chats.
     pub folders: Vec<String>,
+    /// Remote Control for this profile (FH-11): off unless the user turned it on.
+    pub remote: bool,
 }
 
 impl Profile {
@@ -159,6 +161,7 @@ impl ProfileSet {
             icon: icon.to_owned(),
             folder: folder.map(str::to_owned),
             folders: Vec::new(),
+            remote: false,
         };
         self.current.get_or_insert_with(|| profile.id.clone());
         self.profiles.push(profile);
@@ -249,6 +252,17 @@ impl ProfileSet {
         Ok(())
     }
 
+    /// Turns Remote Control on or off for one profile (FH-11).
+    pub fn set_remote(&mut self, id: &str, on: bool) -> Result<(), ProfileError> {
+        let profile = self
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| ProfileError::NotFound(id.to_owned()))?;
+        profile.remote = on;
+        Ok(())
+    }
+
     pub fn remove_folder(&mut self, id: &str, folder: &str) -> Result<(), ProfileError> {
         let profile = self
             .profiles
@@ -306,6 +320,7 @@ impl ProfileSet {
             "defaults": self.defaults,
             "profiles": self.profiles.iter().map(|p| json!({
                 "id": p.id, "name": p.name, "icon": p.icon, "folder": p.folder, "folders": p.folders,
+                "remote": p.remote,
             })).collect::<Vec<_>>(),
         })
     }
@@ -330,6 +345,7 @@ impl ProfileSet {
                                         .collect()
                                 })
                                 .unwrap_or_default(),
+                            remote: p["remote"].as_bool().unwrap_or(false),
                         })
                     })
                     .collect()

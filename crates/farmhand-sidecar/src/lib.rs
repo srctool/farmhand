@@ -8,6 +8,7 @@ pub mod app;
 pub mod chat;
 pub mod meta;
 pub mod permission;
+pub mod remote;
 pub mod wire;
 
 /// The sidecar's name, as the manifest's `[sidecar] command` spells it.
