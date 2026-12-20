@@ -913,3 +913,95 @@ async fn fr_16_to_18_context_outputs_connectors_and_compact_follow_the_chat() {
     }
     let _ = std::fs::remove_dir_all(&host.storage);
 }
+
+#[tokio::test]
+async fn fr_20_profiles_status_reports_signed_in_unverified_signed_out_and_unreadable_per_profile()
+{
+    let mut host = ready("simple-reply", &[]).await;
+    let email = "someone@example.test";
+    let states = [
+        (
+            "In",
+            Some(format!(
+                r#"{{"loggedIn":true,"loginExpiresAt":"2027-01-13T07:03:26Z","email":"{email}"}}"#
+            )),
+        ),
+        ("Unverified", Some(r#"{"loggedIn":true}"#.to_owned())),
+        ("Out", Some(r#"{"loggedIn":false}"#.to_owned())),
+        ("Garbled", Some("not json".to_owned())),
+        ("Unknown", None),
+    ];
+    let mut ids = Vec::new();
+    for (name, answer) in &states {
+        let folder = host.storage.join(format!("claude-{name}"));
+        std::fs::create_dir_all(&folder).expect("folder");
+        if let Some(text) = answer {
+            std::fs::write(folder.join("fake-auth.json"), text).expect("fake auth");
+        }
+        let added = host
+            .request(
+                "farmhand.profiles.add",
+                json!({"name": name, "icon": "home", "folder": folder.display().to_string()}),
+            )
+            .await
+            .outcome
+            .expect("add");
+        ids.push(added["profile"]["id"].as_str().expect("id").to_owned());
+    }
+    let status = |id: &str| json!({"id": id});
+    let r = host
+        .request("farmhand.profiles.status", status(&ids[0]))
+        .await
+        .outcome
+        .expect("signed in");
+    assert_eq!(r["signedIn"], true);
+    assert_eq!(r["verified"], true);
+    assert_eq!(r["account"], email);
+    let r = host
+        .request("farmhand.profiles.status", status(&ids[1]))
+        .await
+        .outcome
+        .expect("unverified");
+    assert_eq!(
+        (&r["signedIn"], &r["verified"]),
+        (&json!(true), &json!(false))
+    );
+    let r = host
+        .request("farmhand.profiles.status", status(&ids[2]))
+        .await
+        .outcome
+        .expect("signed out");
+    assert_eq!(
+        (&r["signedIn"], &r["verified"]),
+        (&json!(false), &json!(true))
+    );
+    for id in &ids[3..] {
+        let e = host
+            .request("farmhand.profiles.status", status(id))
+            .await
+            .outcome
+            .expect_err("no readable answer is an error, not a guess");
+        assert!(
+            format!("{e:?}").contains("farmhand-claude-auth-signedOut"),
+            "{e:?}"
+        );
+    }
+    // The list now shows what was asked, and nothing of it is written to disk (AGENTS 2).
+    let l = host
+        .request("farmhand.profiles.list", json!({}))
+        .await
+        .outcome
+        .expect("list");
+    assert_eq!(l["profiles"][0]["signedIn"], true);
+    for entry in std::fs::read_dir(&host.storage).expect("storage").flatten() {
+        if entry.path().is_file() {
+            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            assert!(
+                !text.contains(email),
+                "{} stores the account",
+                entry.path().display()
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
