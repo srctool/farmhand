@@ -6,7 +6,7 @@
 //! Chat events are published to the views as host events `farmhand.chat.event` and `.state`.
 //!
 //! Profiles and the session list live here too; their settings are kept in the sprout's storage folder.
-//! Not here yet: `chat.context/compact/outputs/connectors`.
+//! Chat context, compact, outputs and connectors read what the runner saw (`Shared`).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -18,6 +18,7 @@ use croft_protocol::{ErrorCode, RpcError};
 use farmhand_core::claude::{self, ClaudeError, Lookup};
 use farmhand_core::mcp;
 use farmhand_core::options::{Effort, Mode, Options};
+use farmhand_core::outputs::Outputs;
 use farmhand_core::profiles::{
     ConfigDir, Profile, ProfileError, ProfileSet, SignIn, StatusCache, run_auth_status,
     store_folder,
@@ -59,6 +60,10 @@ pub struct Config {
 struct Shared {
     /// Which chat a tool call belongs to: seen in its `toolUse` event.
     tool_chat: HashMap<String, String>,
+    /// Per chat: tokens in the window and its size, from the last finished turn.
+    context: HashMap<String, (u64, u64)>,
+    servers: HashMap<String, Vec<(String, String, u32)>>,
+    outputs: HashMap<String, Outputs>,
 }
 
 pub struct App {
@@ -82,12 +87,40 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 fn spawn_pump(rx: Receiver<Notice>, shared: Arc<Mutex<Shared>>, out: UnboundedSender<Notice>) {
     std::thread::spawn(move || {
         for notice in rx {
-            if let Notice::Event {
-                chat_id,
-                event: ChatEvent::ToolUse { id, .. },
-            } = &notice
-            {
-                lock(&shared).tool_chat.insert(id.clone(), chat_id.clone());
+            match &notice {
+                Notice::Event {
+                    chat_id,
+                    event:
+                        ChatEvent::ToolUse {
+                            id, name, input, ..
+                        },
+                } => {
+                    let mut s = lock(&shared);
+                    s.tool_chat.insert(id.clone(), chat_id.clone());
+                    s.outputs
+                        .entry(chat_id.clone())
+                        .or_default()
+                        .record(name, input, |p| std::path::Path::new(p).exists());
+                }
+                Notice::Event {
+                    chat_id,
+                    event:
+                        ChatEvent::Usage {
+                            used_tokens: Some(used),
+                            window_tokens: Some(window),
+                            ..
+                        },
+                } => {
+                    lock(&shared)
+                        .context
+                        .insert(chat_id.clone(), (*used, *window));
+                }
+                Notice::Servers { chat_id, servers } => {
+                    lock(&shared)
+                        .servers
+                        .insert(chat_id.clone(), servers.clone());
+                }
+                _ => {}
             }
             if out.send(notice).is_err() {
                 break;
@@ -164,7 +197,9 @@ impl App {
         let client = ctx.client.clone();
         tokio::spawn(async move {
             while let Some(notice) = rx.recv().await {
-                let (topic, payload) = wire::notice(&notice);
+                let Some((topic, payload)) = wire::notice(&notice) else {
+                    continue;
+                };
                 // A view that is not there yet is not an error; the host drops what nobody listens to.
                 let _: Result<Value, _> = client
                     .call(
@@ -647,6 +682,81 @@ impl App {
         Ok(json!({}))
     }
 
+    /// `farmhand.chat.context`: how full the window was after the last finished turn (FR-16).
+    /// Before a chat has finished a turn the numbers are `null`.
+    pub async fn chat_context(&self, _ctx: Context, params: Value) -> Result<Value, RpcError> {
+        let chat = params["chatId"].as_str().ok_or_else(|| invalid("chatId"))?;
+        self.known_chat(chat)?;
+        Ok(match lock(&self.shared).context.get(chat) {
+            Some((used, window)) => json!({"usedTokens": used, "windowTokens": window,
+                "percent": *used as f64 * 100.0 / *window as f64}),
+            None => json!({"usedTokens": null, "windowTokens": null, "percent": null}),
+        })
+    }
+
+    /// `farmhand.chat.compact`: sends `/compact` to the chat (resuming it when idle). The result
+    /// shows in the chat as usual and the next `chat.context` reflects the smaller window.
+    pub async fn chat_compact(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        let chat = params["chatId"].as_str().ok_or_else(|| invalid("chatId"))?;
+        self.known_chat(chat)?;
+        self.chat_send(
+            ctx,
+            json!({"chatId": chat, "message": {"text": "/compact"}}),
+        )
+        .await?;
+        Ok(json!({}))
+    }
+
+    /// `farmhand.chat.outputs`: files the chat wrote. Line counts need Graft (M2-2): `adds`/`dels` are `null`.
+    pub async fn chat_outputs(&self, _ctx: Context, params: Value) -> Result<Value, RpcError> {
+        let chat = params["chatId"].as_str().ok_or_else(|| invalid("chatId"))?;
+        self.known_chat(chat)?;
+        let files: Vec<Value> = lock(&self.shared)
+            .outputs
+            .get(chat)
+            .map(|o| {
+                o.files()
+                    .iter()
+                    .map(|f| json!({"path": f.path, "created": f.created, "adds": null, "dels": null}))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(json!({"files": files}))
+    }
+
+    /// `farmhand.chat.connectors`: the MCP servers the chat's process connected, from its `init` line.
+    pub async fn chat_connectors(&self, _ctx: Context, params: Value) -> Result<Value, RpcError> {
+        let chat = params["chatId"].as_str().ok_or_else(|| invalid("chatId"))?;
+        self.known_chat(chat)?;
+        let servers: Vec<Value> = lock(&self.shared)
+            .servers
+            .get(chat)
+            .map(|s| {
+                s.iter()
+                    .map(|(name, status, tools)| {
+                        json!({"name": name, "status": status,
+                        "needsSignIn": status == "needs-auth", "tools": tools})
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(json!({"servers": servers}))
+    }
+
+    fn known_chat(&self, chat: &str) -> Result<(), RpcError> {
+        let known = lock(&self.manager)
+            .as_ref()
+            .is_some_and(|m| m.infos().iter().any(|c| c.chat_id == chat));
+        if known {
+            Ok(())
+        } else {
+            Err(rpc_error(
+                "farmhand-chat-find-notFound",
+                format!("no chat {chat}"),
+            ))
+        }
+    }
+
     pub async fn chat_stop(&self, _ctx: Context, params: Value) -> Result<Value, RpcError> {
         let chat = params["chatId"].as_str().ok_or_else(|| invalid("chatId"))?;
         // Deny first: a request waiting on the user must not keep the process alive.
@@ -755,6 +865,10 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     route!("farmhand.chat.start", chat_start);
     route!("farmhand.chat.send", chat_send);
     route!("farmhand.chat.stop", chat_stop);
+    route!("farmhand.chat.context", chat_context);
+    route!("farmhand.chat.compact", chat_compact);
+    route!("farmhand.chat.outputs", chat_outputs);
+    route!("farmhand.chat.connectors", chat_connectors);
     route!("farmhand.chat.permission", chat_permission);
     route!("lifecycle.saveState", save_state);
     route!("lifecycle.restoreState", restore_state);

@@ -60,9 +60,12 @@ pub fn event(e: &ChatEvent) -> Value {
         ChatEvent::Usage {
             input_tokens,
             output_tokens,
+            used_tokens,
+            window_tokens,
             context_percent,
         } => {
-            json!({"kind": "usage", "inputTokens": input_tokens, "outputTokens": output_tokens, "contextPercent": context_percent})
+            json!({"kind": "usage", "inputTokens": input_tokens, "outputTokens": output_tokens,
+                   "usedTokens": used_tokens, "windowTokens": window_tokens, "contextPercent": context_percent})
         }
         ChatEvent::Unsupported { raw } => json!({"kind": "unsupported", "raw": raw}),
     }
@@ -86,8 +89,9 @@ pub fn state_name(s: ChatState) -> &'static str {
 }
 
 /// The event topic and payload a notice is published as (`farmhand.chat.event`, `farmhand.chat.state`).
-pub fn notice(n: &Notice) -> (&'static str, Value) {
-    match n {
+/// The host event for a notice; `None` for notices that stay inside the sidecar.
+pub fn notice(n: &Notice) -> Option<(&'static str, Value)> {
+    Some(match n {
         Notice::Event { chat_id, event: e } => (
             "farmhand.chat.event",
             json!({"chatId": chat_id, "event": event(e)}),
@@ -101,7 +105,8 @@ pub fn notice(n: &Notice) -> (&'static str, Value) {
             "farmhand.chat.state",
             json!({"chatId": chat_id, "state": state_name(*state), "exitCode": exit_code, "stderrTail": stderr_tail}),
         ),
-    }
+        Notice::Servers { .. } => return None,
+    })
 }
 
 /// Reads a `UserMessage` from the wire. Images are refused until M3-2.
@@ -164,7 +169,8 @@ mod tests {
             state: ChatState::Exited,
             exit_code: Some(1),
             stderr_tail: vec!["boom".into()],
-        });
+        })
+        .expect("a state notice is published");
         assert_eq!(topic, "farmhand.chat.state");
         assert_eq!(
             v,

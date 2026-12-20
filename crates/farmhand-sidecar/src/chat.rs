@@ -59,6 +59,11 @@ pub enum Notice {
         exit_code: Option<i32>,
         stderr_tail: Vec<String>,
     },
+    /// The MCP servers a process connected, for `chat.connectors`. Not published to the host.
+    Servers {
+        chat_id: ChatId,
+        servers: Vec<(String, String, u32)>,
+    },
 }
 
 /// Why a chat operation failed. Codes are the Protocol's error names.
@@ -528,7 +533,13 @@ fn watch(
                         event,
                     });
                 }
-                Frame::Init { .. } => send_state(ChatState::Running, None, Vec::new()),
+                Frame::Init { servers, .. } => {
+                    let _ = notices.send(Notice::Servers {
+                        chat_id: chat_id.to_owned(),
+                        servers,
+                    });
+                    send_state(ChatState::Running, None, Vec::new());
+                }
                 Frame::Result { .. } => {
                     *turn_ended = true;
                     // The turn is over: closing stdin lets `claude` exit, so an idle chat holds no process.
