@@ -119,6 +119,9 @@ pub struct ProfileSet {
     /// Field id → profile id (FR-21).
     defaults: BTreeMap<String, String>,
     next_id: u32,
+    /// Keep the Mac awake while the background helper runs (FR-32). Off by default; saved with the
+    /// other remote settings, never in a profile folder.
+    keep_awake: bool,
 }
 
 impl ProfileSet {
@@ -258,6 +261,15 @@ impl ProfileSet {
         Ok(())
     }
 
+    /// Whether keep-awake is wanted for the background helper (FR-32; optional).
+    pub fn keep_awake(&self) -> bool {
+        self.keep_awake
+    }
+
+    pub fn set_keep_awake(&mut self, on: bool) {
+        self.keep_awake = on;
+    }
+
     /// Turns Remote Control on or off for one profile (FH-11).
     pub fn set_remote(&mut self, id: &str, on: bool) -> Result<(), ProfileError> {
         let profile = self
@@ -345,6 +357,7 @@ impl ProfileSet {
             "next_id": self.next_id,
             "current": self.current,
             "defaults": self.defaults,
+            "keepAwake": self.keep_awake,
             "profiles": self.profiles.iter().map(|p| json!({
                 "id": p.id, "name": p.name, "icon": p.icon, "folder": p.folder, "folders": p.folders,
                 "remote": p.remote, "notify": p.notify, "badge": p.badge,
@@ -403,6 +416,7 @@ impl ProfileSet {
             profiles,
             current,
             defaults,
+            keep_awake: v["keepAwake"].as_bool().unwrap_or(false),
         }
     }
 }

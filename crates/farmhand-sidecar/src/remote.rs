@@ -8,8 +8,9 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 
+use farmhand_core::helper::keep_awake;
 use farmhand_core::profiles::ProfileSet;
 use farmhand_core::remote::{Target, command, targets};
 
@@ -106,5 +107,59 @@ impl Remote {
 impl Drop for Remote {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+/// The keep-awake process (FR-32, FH-12): `caffeinate`, bound to this sidecar, while the helper runs
+/// and keep-awake is on. It is never left behind: it stops when either one stops, and when the
+/// sidecar goes (`caffeinate -w` ends with the sidecar's pid, and `Drop` kills it first).
+#[derive(Default)]
+pub struct KeepAwake {
+    child: Option<Child>,
+}
+
+impl KeepAwake {
+    /// Brings the process in line with `wanted`. `program` replaces `caffeinate` (tests pass a stub).
+    /// Returns whether it is running afterwards. Where [`keep_awake`] builds nothing (not macOS),
+    /// nothing is started.
+    pub fn reconcile(&mut self, wanted: bool, program: Option<&Path>) -> bool {
+        if !wanted {
+            self.stop();
+            return false;
+        }
+        if self.running() {
+            return true;
+        }
+        let Some((tool, args)) = keep_awake(std::process::id()) else {
+            return false;
+        };
+        let program = program.map_or_else(|| Path::new(tool).to_owned(), Path::to_owned);
+        self.child = Command::new(program)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok();
+        self.running()
+    }
+
+    /// Whether the process is still running. A process that ended on its own is not restarted by
+    /// a loop; the next reconcile starts it again.
+    pub fn running(&mut self) -> bool {
+        alive(&mut self.child)
+    }
+
+    fn stop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for KeepAwake {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
