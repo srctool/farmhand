@@ -2,6 +2,16 @@
 // Copyright (C) 2026 Farmhand contributors
 
 export {
+  applyTheme,
+  hostFrom,
+  type Peer,
+  pathOfUri,
+  projectRoot,
+  subscribe,
+  TOPIC_PREFIX,
+  topicOf,
+} from "./croft.js";
+export {
   emptyTabs,
   keepAlive,
   MAX_DRAFT,

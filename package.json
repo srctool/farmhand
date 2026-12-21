@@ -7,7 +7,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "pnpm -r build",
+    "build": "pnpm -r build && node scripts/build-views.mjs",
     "test": "pnpm -r test",
     "lint": "biome check .",
     "format": "biome format --write .",
@@ -16,6 +16,7 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",
     "@types/node": "^22.20.8",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "esbuild": "^0.28.0"
   }
 }

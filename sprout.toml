@@ -28,6 +28,29 @@ id = "profiles"
 [interfaces]
 recommends = ["scm", "terminal", "devices"]
 
+# The pages the host loads: `pnpm build` bundles each into dist/views/<view>/ (scripts/build-views.mjs).
+# The session panel is the right-hand area, which Croft's areas call "bottom" until it has a right one.
+[[contributes.views]]
+id = "chat"
+part = "chat"
+area = "main"
+title = "Chat"
+entry = "dist/views/chat/index.html"
+
+[[contributes.views]]
+id = "sessions"
+part = "profiles"
+area = "side"
+title = "Chats"
+entry = "dist/views/sessions/index.html"
+
+[[contributes.views]]
+id = "session-panel"
+part = "session-panel"
+area = "bottom"
+title = "Session"
+entry = "dist/views/session-panel/index.html"
+
 # Commands, the profile switcher and the Farmhand menu (Croft ADR-50, ADR-51; keys: docs/design/04).
 # The same list is `COMMANDS` in views/shared/src/commands.ts; a test keeps the two equal.
 [[contributes.commands]]
