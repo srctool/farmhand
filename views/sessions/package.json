@@ -10,6 +10,8 @@
     "test": "tsc -p tsconfig.json && node --test \"dist/**/*.test.js\""
   },
   "dependencies": {
-    "@srctool/farmhand-protocol": "workspace:*"
+    "@srctool/farmhand-protocol": "workspace:*",
+    "@srctool/farmhand-shared": "workspace:*",
+    "@srctool/farmhand-sdk": "workspace:*"
   }
 }
