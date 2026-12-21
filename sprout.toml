@@ -2,7 +2,7 @@
 id = "srctool.farmhand"
 name = "Farmhand"
 version = "0.0.0"
-api = "^0.6"
+api = "^0.7"
 license = "MPL-2.0"
 icon = "icon.svg"
 
@@ -50,6 +50,18 @@ part = "session-panel"
 area = "bottom"
 title = "Session"
 entry = "dist/views/session-panel/index.html"
+
+# The background helper (FR-32, Croft #217): Croft starts the sidecar when Croft starts (when the user
+# turned that on in Croft's settings; off by default) and shows it in the status bar with Start and Stop.
+[[contributes.startActions]]
+kind = "sidecar"
+part = "chat"
+
+[[contributes.statusItems]]
+kind = "sidecar"
+id = "helper"
+part = "chat"
+label = "Farmhand helper"
 
 # Commands, the profile switcher and the Farmhand menu (Croft ADR-50, ADR-51; keys: docs/design/04).
 # The same list is `COMMANDS` in views/shared/src/commands.ts; a test keeps the two equal.
