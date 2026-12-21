@@ -3,7 +3,7 @@
 
 //! The sidecar's state and its JSON-RPC handlers (docs/design/03 - Protocol.md): chat start, send and
 //! stop, the permission answer, `mcp.call` for the permission tool, and `farmhand.check`.
-//! Chat events are published to the views as host events `farmhand.chat.event` and `.state`.
+//! Chat events are published to the views as host events `srctool.farmhand.chat.event` and `.state`.
 //!
 //! Profiles and the session list live here too; their settings are kept in the sprout's storage folder.
 //! Chat context, compact, outputs and connectors read what the runner saw (`Shared`).
@@ -149,7 +149,7 @@ pub struct App {
     switcher_sent: Mutex<bool>,
     /// The keep-awake process, while the helper runs and keep-awake is on (FR-32).
     keep_awake: Mutex<KeepAwake>,
-    /// The last `farmhand.helper.status` sent, so a change is sent once.
+    /// The last `srctool.farmhand.helper.status` event sent, so a change is sent once.
     helper_last: Mutex<Option<Value>>,
     /// Claude desktop's archived records, read at most every 30 seconds (FR-36).
     desktop: Mutex<Option<(u64, Vec<DesktopArchived>)>>,
@@ -352,7 +352,7 @@ impl App {
                     let _: Result<Value, _> = client
                         .call(
                             "events.publish",
-                            &json!({"topic": "farmhand.profile.status",
+                            &json!({"topic": "srctool.farmhand.profile.status",
                                     "payload": {"profileId": profile, "signedIn": false}}),
                         )
                         .await;
@@ -733,14 +733,14 @@ impl App {
         );
     }
 
-    /// `{running, keepAwake}`: the helper's state, as `farmhand.helper.status` and its event carry it.
+    /// `{running, keepAwake}`: the helper's state, as `farmhand.helper.status` and its event `srctool.farmhand.helper.status` carry it.
     fn helper_json(&self) -> Value {
         let running = lock(&self.remote).running();
         let keep_awake = lock(&self.profiles).keep_awake();
         json!({"running": running, "keepAwake": keep_awake})
     }
 
-    /// Sends `farmhand.helper.status` when the state has changed since the last one sent (FR-32).
+    /// Publishes the event `srctool.farmhand.helper.status` when the state has changed since the last one sent (FR-32).
     async fn publish_helper(&self, ctx: &Context) {
         let payload = self.helper_json();
         {
@@ -754,7 +754,7 @@ impl App {
             .client
             .call(
                 "events.publish",
-                &json!({"topic": "farmhand.helper.status", "payload": payload}),
+                &json!({"topic": "srctool.farmhand.helper.status", "payload": payload}),
             )
             .await;
     }
@@ -889,7 +889,7 @@ impl App {
             .client
             .call(
                 "events.publish",
-                &json!({"topic": "farmhand.profile.changed", "payload": {"current": id}}),
+                &json!({"topic": "srctool.farmhand.profile.changed", "payload": {"current": id}}),
             )
             .await;
     }
@@ -905,7 +905,7 @@ impl App {
             .client
             .call(
                 "events.publish",
-                &json!({"topic": "farmhand.command", "payload": {"id": id, "args": params["args"]}}),
+                &json!({"topic": "srctool.farmhand.command", "payload": {"id": id, "args": params["args"]}}),
             )
             .await;
         Ok(Value::Null)
@@ -1016,7 +1016,7 @@ impl App {
 
     /// `farmhand.profiles.signIn`: runs Claude Code's own login for the profile (FR-37, FH-19), then
     /// watches it. The answer comes at once (`started`); the result is the event
-    /// `farmhand.profile.status` with `signedIn` true, or `signInFailed` true.
+    /// `srctool.farmhand.profile.status` with `signedIn` true, or `signInFailed` true.
     pub async fn profiles_sign_in(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
         self.load(&ctx).await?;
         let id = params["id"]
@@ -1071,7 +1071,7 @@ impl App {
                 let _: Result<Value, _> = client
                     .call(
                         "events.publish",
-                        &json!({"topic": "farmhand.profile.status", "payload": payload}),
+                        &json!({"topic": "srctool.farmhand.profile.status", "payload": payload}),
                     )
                     .await;
             });
@@ -1446,7 +1446,7 @@ impl App {
     }
 
     /// `farmhand.chat.running`: the chats that have a process, with whether each waits for the user
-    /// (FR-14). The session list uses it to mark rows after a `farmhand.chat.state` event.
+    /// (FR-14). The session list uses it to mark rows after a `srctool.farmhand.chat.state` event.
     pub async fn chat_running(&self, _ctx: Context, _params: Value) -> Result<Value, RpcError> {
         let live = lock(&self.shared).live.clone();
         let chats: Vec<Value> = lock(&self.manager)

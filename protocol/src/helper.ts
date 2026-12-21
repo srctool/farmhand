@@ -3,7 +3,7 @@
 
 /** The background helper's keep-awake setting and status (FR-32, FH-12; M2-8). */
 
-/** `farmhand.helper.status` result, and the payload of the `farmhand.helper.status` event. */
+/** `farmhand.helper.status` result, and the payload of the `srctool.farmhand.helper.status` event. */
 export interface HelperStatus {
   /** Whether any Remote Control process of the helper is running. */
   running: boolean;
@@ -28,5 +28,5 @@ export const HelperMethods = {
 
 /** Sent on each change of the helper's state, never on an unchanged one. */
 export const HelperEvents = {
-  status: "farmhand.helper.status",
+  status: "srctool.farmhand.helper.status",
 } as const;

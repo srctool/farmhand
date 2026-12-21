@@ -88,12 +88,12 @@ pub fn state_name(s: ChatState) -> &'static str {
     }
 }
 
-/// The event topic and payload a notice is published as (`farmhand.chat.event`, `farmhand.chat.state`).
+/// The event topic and payload a notice is published as (`srctool.farmhand.chat.event`, `srctool.farmhand.chat.state`).
 /// The host event for a notice; `None` for notices that stay inside the sidecar.
 pub fn notice(n: &Notice) -> Option<(&'static str, Value)> {
     Some(match n {
         Notice::Event { chat_id, event: e } => (
-            "farmhand.chat.event",
+            "srctool.farmhand.chat.event",
             json!({"chatId": chat_id, "event": event(e)}),
         ),
         Notice::State {
@@ -102,7 +102,7 @@ pub fn notice(n: &Notice) -> Option<(&'static str, Value)> {
             exit_code,
             stderr_tail,
         } => (
-            "farmhand.chat.state",
+            "srctool.farmhand.chat.state",
             json!({"chatId": chat_id, "state": state_name(*state), "exitCode": exit_code, "stderrTail": stderr_tail}),
         ),
         Notice::Servers { .. }
@@ -174,7 +174,7 @@ mod tests {
             stderr_tail: vec!["boom".into()],
         })
         .expect("a state notice is published");
-        assert_eq!(topic, "farmhand.chat.state");
+        assert_eq!(topic, "srctool.farmhand.chat.state");
         assert_eq!(
             v,
             json!({"chatId": "c", "state": "exited", "exitCode": 1, "stderrTail": ["boom"]})

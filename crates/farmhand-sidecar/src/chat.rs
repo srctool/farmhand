@@ -9,8 +9,8 @@
 //! and kills the process only if it does not finish in time. The session stays resumable.
 //!
 //! Plain threads and channels, no async runtime: the sidecar's RPC layer reads [`Notice`]s from the
-//! receiver [`ChatManager::new`] returns and turns them into `farmhand.chat.event` and
-//! `farmhand.chat.state` notifications.
+//! receiver [`ChatManager::new`] returns and turns them into `srctool.farmhand.chat.event` and
+//! `srctool.farmhand.chat.state` notifications.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};

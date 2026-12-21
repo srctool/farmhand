@@ -3,7 +3,7 @@
 
 /**
  * Farmhand's commands (Croft ADR-50, ADR-51). The host owns the menu and the keys; it runs a command
- * through `commands.execute` and the sidecar hands it to the views as the event `farmhand.command`.
+ * through `commands.execute` and the sidecar hands it to the views as the event `srctool.farmhand.command`.
  * This list is the same as `[[contributes.commands]]` in `sprout.toml`; a test keeps them equal.
  */
 
@@ -24,10 +24,10 @@ export const COMMANDS = [
 export type CommandId = (typeof COMMANDS)[number]["id"];
 
 /** The event the sidecar publishes when the host ran a command: `{ id, args }`. */
-export const COMMAND_TOPIC = "farmhand.command";
+export const COMMAND_TOPIC = "srctool.farmhand.command";
 
 /** The event for a profile picked in the host's switcher: `{ current }`. */
-export const PROFILE_CHANGED_TOPIC = "farmhand.profile.changed";
+export const PROFILE_CHANGED_TOPIC = "srctool.farmhand.profile.changed";
 
 export function isCommandId(id: unknown): id is CommandId {
   return COMMANDS.some((c) => c.id === id);
