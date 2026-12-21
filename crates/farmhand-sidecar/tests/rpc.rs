@@ -1571,7 +1571,8 @@ fn caffeinate_starts(record: &Path) -> Vec<(String, String)> {
     out
 }
 
-#[cfg(unix)]
+// Only the macOS test waits for a start; elsewhere nothing starts caffeinate to wait for.
+#[cfg(target_os = "macos")]
 async fn wait_for_caffeinate(record: &Path, n: usize) -> Vec<(String, String)> {
     for _ in 0..100 {
         let starts = caffeinate_starts(record);
@@ -1586,7 +1587,8 @@ async fn wait_for_caffeinate(record: &Path, n: usize) -> Vec<(String, String)> {
     );
 }
 
-/// The `farmhand.helper.status` events the sidecar has sent, in order.
+/// The `farmhand.helper.status` events the sidecar has sent, in order. Used by the unix status test.
+#[cfg(unix)]
 fn helper_events(host: &Host) -> Vec<Value> {
     host.published
         .iter()
