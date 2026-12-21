@@ -141,4 +141,22 @@ mod tests {
         assert!(!back.get("p1").expect("p1").remote);
         assert!(ps.set_remote("nope", true).is_err());
     }
+
+    #[test]
+    fn fr_32_keep_awake_is_off_by_default_and_saved_with_the_remote_settings() {
+        let (a, b) = dirs();
+        assert!(!ProfileSet::new().keep_awake());
+        let mut ps = set(true, &a, &b);
+        ps.set_keep_awake(true);
+        let back = ProfileSet::from_json(&ps.to_json());
+        assert!(back.keep_awake(), "kept across a restart");
+        assert!(
+            back.get("p2").expect("p2").remote,
+            "the Remote Control setting is kept too"
+        );
+        // A file from before the setting existed reads as off.
+        let mut old = ps.to_json();
+        old.as_object_mut().expect("object").remove("keepAwake");
+        assert!(!ProfileSet::from_json(&old).keep_awake());
+    }
 }

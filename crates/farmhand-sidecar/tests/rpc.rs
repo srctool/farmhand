@@ -175,6 +175,7 @@ fn config(stream: &str, extra: &[(&str, &str)], storage: &Path) -> Config {
         home: Some(storage.join("home")),
         login_poll: Some(Duration::from_millis(20)),
         login_wait: Some(Duration::from_secs(5)),
+        caffeinate: None,
     }
 }
 
@@ -1450,13 +1451,15 @@ async fn fr_32_the_helper_runs_only_while_a_profile_has_remote_control_on() {
 }
 
 /// Starts a sidecar over an existing storage folder: a second start of the same storage is a restart.
-async fn restarted_sidecar(storage: &Path) -> Host {
+async fn sidecar_at(storage: &Path, caffeinate: Option<PathBuf>) -> Host {
     let record = storage.join("record.txt").display().to_string();
-    let mut host = start(config(
+    let mut cfg = config(
         "simple-reply",
         &[("FARMHAND_FAKE_RECORD", record.as_str())],
         storage,
-    ));
+    );
+    cfg.caffeinate = caffeinate;
+    let mut host = start(cfg);
     host.storage = storage.to_owned();
     let params = InitializeParams {
         api_version: croft_protocol::api_version(),
@@ -1498,7 +1501,7 @@ async fn fr_32_a_new_sidecar_brings_the_helper_back_from_the_saved_setting() {
     // Croft restarts: the sidecar goes, and the helper with it.
     drop(first);
 
-    let mut second = restarted_sidecar(&storage).await;
+    let mut second = sidecar_at(&storage, None).await;
     let status = second
         .request("farmhand.remote.status", json!({}))
         .await
@@ -1534,6 +1537,246 @@ async fn fr_32_a_new_sidecar_brings_the_helper_back_from_the_saved_setting() {
                 .status();
         }
     }
+    let _ = std::fs::remove_dir_all(&storage);
+}
+
+/// A stand-in for `caffeinate`: it records its arguments and its pid, then sleeps like the real one.
+/// Tests never run the real `caffeinate`, which would keep the Mac awake.
+#[cfg(unix)]
+fn caffeinate_stub(storage: &Path) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let record = storage.join("caffeinate.txt");
+    let script = storage.join("caffeinate-stub.sh");
+    let body = format!(
+        "#!/bin/sh\necho \"caffeinate $*\" >> '{0}'\necho \"caffeinate pid $$\" >> '{0}'\nexec sleep 3600\n",
+        record.display()
+    );
+    std::fs::write(&script, body).expect("stub");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    (script, record)
+}
+
+/// The stub's starts so far: (arguments, pid), in start order.
+#[cfg(unix)]
+fn caffeinate_starts(record: &Path) -> Vec<(String, String)> {
+    let (mut out, mut args) = (Vec::new(), String::new());
+    for line in std::fs::read_to_string(record).unwrap_or_default().lines() {
+        // The pid line starts with the same word as the arguments line, so it is checked first.
+        if let Some(pid) = line.strip_prefix("caffeinate pid ") {
+            out.push((std::mem::take(&mut args), pid.to_owned()));
+        } else if let Some(a) = line.strip_prefix("caffeinate ") {
+            args = a.to_owned();
+        }
+    }
+    out
+}
+
+#[cfg(unix)]
+async fn wait_for_caffeinate(record: &Path, n: usize) -> Vec<(String, String)> {
+    for _ in 0..100 {
+        let starts = caffeinate_starts(record);
+        if starts.len() >= n {
+            return starts;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!(
+        "expected {n} keep-awake start(s), got {:?}",
+        caffeinate_starts(record)
+    );
+}
+
+/// The `farmhand.helper.status` events the sidecar has sent, in order.
+fn helper_events(host: &Host) -> Vec<Value> {
+    host.published
+        .iter()
+        .filter(|(topic, _)| topic == "farmhand.helper.status")
+        .map(|(_, payload)| payload.clone())
+        .collect()
+}
+
+/// FR-32: keep-awake is a `caffeinate` bound to the sidecar. It runs only while the helper runs and
+/// keep-awake is on, and it stops when either one stops.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn fr_32_keep_awake_runs_only_while_the_helper_runs_and_is_on() {
+    let storage = std::env::temp_dir().join(format!(
+        "farmhand-rpc-keepawake-{}-{}",
+        std::process::id(),
+        rand_id()
+    ));
+    std::fs::create_dir_all(&storage).expect("storage");
+    let (stub, record) = caffeinate_stub(&storage);
+    two_profiles_on_disk(&storage);
+    let mut host = sidecar_at(&storage, Some(stub)).await;
+
+    // On, but the helper is off: nothing runs (FR-32).
+    let on = host
+        .request("farmhand.helper.setKeepAwake", json!({"on": true}))
+        .await
+        .outcome
+        .expect("keep-awake on");
+    assert_eq!(on["keepAwake"], true);
+    let status = host
+        .request("farmhand.helper.status", json!({}))
+        .await
+        .outcome
+        .expect("status");
+    assert_eq!(status, json!({"running": false, "keepAwake": true}));
+    assert!(
+        caffeinate_starts(&record).is_empty(),
+        "no helper, no keep-awake"
+    );
+
+    // The helper starts: keep-awake starts with it, bound to this sidecar's pid.
+    host.request(
+        "farmhand.remote.set",
+        json!({"profileId": "p2", "enabled": true}),
+    )
+    .await
+    .outcome
+    .expect("helper on");
+    let first = wait_for_caffeinate(&record, 1).await;
+    assert_eq!(
+        first[0].0,
+        format!("-i -w {}", std::process::id()),
+        "{first:?}"
+    );
+
+    // Keep-awake off: it stops and the helper keeps running.
+    let off = host
+        .request("farmhand.helper.setKeepAwake", json!({"on": false}))
+        .await
+        .outcome
+        .expect("keep-awake off");
+    assert_eq!(off["keepAwake"], false);
+    wait_until_gone(&first[0].1).await;
+    let status = host
+        .request("farmhand.helper.status", json!({}))
+        .await
+        .outcome
+        .expect("status");
+    assert_eq!(status, json!({"running": true, "keepAwake": false}));
+
+    // On again while the helper runs: it starts again.
+    host.request("farmhand.helper.setKeepAwake", json!({"on": true}))
+        .await
+        .outcome
+        .expect("on again");
+    let second = wait_for_caffeinate(&record, 2).await;
+    assert!(pid_alive(&second[1].1));
+
+    // The helper stops: its keep-awake stops with it.
+    host.request(
+        "farmhand.remote.set",
+        json!({"profileId": "p2", "enabled": false}),
+    )
+    .await
+    .outcome
+    .expect("helper off");
+    wait_until_gone(&second[1].1).await;
+    let _ = std::fs::remove_dir_all(&storage);
+}
+
+/// FR-32: where keep-awake is not built (any system but macOS), no keep-awake process starts while
+/// the helper runs with keep-awake on.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[tokio::test]
+async fn fr_32_keep_awake_is_not_started_where_it_is_not_built() {
+    let storage = std::env::temp_dir().join(format!(
+        "farmhand-rpc-keepawake-{}-{}",
+        std::process::id(),
+        rand_id()
+    ));
+    std::fs::create_dir_all(&storage).expect("storage");
+    let (stub, record) = caffeinate_stub(&storage);
+    two_profiles_on_disk(&storage);
+    let mut host = sidecar_at(&storage, Some(stub)).await;
+    host.request("farmhand.helper.setKeepAwake", json!({"on": true}))
+        .await
+        .outcome
+        .expect("keep-awake on");
+    host.request(
+        "farmhand.remote.set",
+        json!({"profileId": "p2", "enabled": true}),
+    )
+    .await
+    .outcome
+    .expect("helper on");
+    wait_for_starts(&host, 1).await;
+    assert!(caffeinate_starts(&record).is_empty(), "not built here");
+    let _ = std::fs::remove_dir_all(&storage);
+}
+
+/// FR-32: `farmhand.helper.status` is sent on each change of the helper's state, and not otherwise.
+#[cfg(unix)]
+#[tokio::test]
+async fn fr_32_the_helper_status_event_is_sent_on_each_change_and_not_otherwise() {
+    let storage = std::env::temp_dir().join(format!(
+        "farmhand-rpc-helper-event-{}-{}",
+        std::process::id(),
+        rand_id()
+    ));
+    std::fs::create_dir_all(&storage).expect("storage");
+    let (stub, _record) = caffeinate_stub(&storage);
+    two_profiles_on_disk(&storage);
+    let mut host = sidecar_at(&storage, Some(stub)).await;
+    host.request("farmhand.helper.setKeepAwake", json!({"on": true}))
+        .await
+        .outcome
+        .expect("keep-awake on");
+    // The same value again is not a change.
+    host.request("farmhand.helper.setKeepAwake", json!({"on": true}))
+        .await
+        .outcome
+        .expect("keep-awake on again");
+    host.request(
+        "farmhand.remote.set",
+        json!({"profileId": "p2", "enabled": true}),
+    )
+    .await
+    .outcome
+    .expect("helper on");
+    host.request(
+        "farmhand.remote.set",
+        json!({"profileId": "p2", "enabled": false}),
+    )
+    .await
+    .outcome
+    .expect("helper off");
+    assert_eq!(
+        helper_events(&host),
+        vec![
+            // The first request loads the saved state: the helper off, keep-awake off.
+            json!({"running": false, "keepAwake": false}),
+            json!({"running": false, "keepAwake": true}),
+            json!({"running": true, "keepAwake": true}),
+            json!({"running": false, "keepAwake": true}),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&storage);
+}
+
+/// FR-32: the keep-awake setting is saved with the other remote settings, so it is still on after a
+/// restart.
+#[tokio::test]
+async fn fr_32_the_keep_awake_setting_survives_a_restart() {
+    let mut first = ready_recording("simple-reply", &[]).await;
+    let storage = first.storage.clone();
+    two_profiles_on_disk(&storage);
+    first
+        .request("farmhand.helper.setKeepAwake", json!({"on": true}))
+        .await
+        .outcome
+        .expect("keep-awake on");
+    drop(first);
+    let mut second = sidecar_at(&storage, None).await;
+    let status = second
+        .request("farmhand.helper.status", json!({}))
+        .await
+        .outcome
+        .expect("status after restart");
+    assert_eq!(status, json!({"running": false, "keepAwake": true}));
     let _ = std::fs::remove_dir_all(&storage);
 }
 
