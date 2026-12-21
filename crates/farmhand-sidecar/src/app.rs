@@ -34,7 +34,7 @@ use crate::chat::{ChatManager, ChatSpec, ChatState, Notice};
 use crate::login::{Ended, Logins};
 use crate::meta::MetaStore;
 use crate::permission::{Answer, Decision, PermissionBridge, Request};
-use crate::remote::{Remote, State as RemoteState};
+use crate::remote::{KeepAwake, Remote, State as RemoteState};
 use crate::wire;
 use farmhand_core::archive::{self, DesktopArchived};
 
@@ -65,6 +65,8 @@ pub struct Config {
     /// How often "Sign in again" looks at its login and how long it waits (`None`: 1 s, 10 min).
     pub login_poll: Option<Duration>,
     pub login_wait: Option<Duration>,
+    /// Replaces `caffeinate` for keep-awake (FR-32). Tests pass a stub; `None` runs `caffeinate`.
+    pub caffeinate: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -145,6 +147,10 @@ pub struct App {
     remote: Mutex<Remote>,
     /// Whether the profile switcher's items have been sent to the host.
     switcher_sent: Mutex<bool>,
+    /// The keep-awake process, while the helper runs and keep-awake is on (FR-32).
+    keep_awake: Mutex<KeepAwake>,
+    /// The last `farmhand.helper.status` sent, so a change is sent once.
+    helper_last: Mutex<Option<Value>>,
     /// Claude desktop's archived records, read at most every 30 seconds (FR-36).
     desktop: Mutex<Option<(u64, Vec<DesktopArchived>)>>,
     status: Arc<Mutex<StatusCache>>,
@@ -286,6 +292,8 @@ impl App {
             meta: Mutex::new(MetaStore::new()),
             remote: Mutex::new(Remote::default()),
             switcher_sent: Mutex::new(false),
+            keep_awake: Mutex::new(KeepAwake::default()),
+            helper_last: Mutex::new(None),
             desktop: Mutex::new(None),
             status: Arc::default(),
             logins: Arc::default(),
@@ -647,6 +655,7 @@ impl App {
         self.sync_alerts(ctx);
         // Remote Control that was left on comes back with the sidecar (FR-32).
         self.reconcile_remote();
+        self.publish_helper(ctx).await;
         Ok(())
     }
 
@@ -709,13 +718,67 @@ impl App {
                "notify": p.notify, "badge": p.badge})
     }
 
-    /// Makes the Remote Control processes match the profiles. Without `claude` there is nothing to run.
+    /// Makes the Remote Control processes match the profiles, then keep-awake matches the helper:
+    /// it runs only while the helper runs and keep-awake is on (FR-32). Without `claude` no Remote
+    /// Control process starts, so the helper is not running and keep-awake stays off.
     fn reconcile_remote(&self) {
-        let Ok(claude) = self.claude() else {
-            return;
-        };
         let profiles = lock(&self.profiles).clone();
-        lock(&self.remote).reconcile(&claude, &profiles, &self.config.extra_env);
+        if let Ok(claude) = self.claude() {
+            lock(&self.remote).reconcile(&claude, &profiles, &self.config.extra_env);
+        }
+        let running = lock(&self.remote).running();
+        lock(&self.keep_awake).reconcile(
+            running && profiles.keep_awake(),
+            self.config.caffeinate.as_deref(),
+        );
+    }
+
+    /// `{running, keepAwake}`: the helper's state, as `farmhand.helper.status` and its event carry it.
+    fn helper_json(&self) -> Value {
+        let running = lock(&self.remote).running();
+        let keep_awake = lock(&self.profiles).keep_awake();
+        json!({"running": running, "keepAwake": keep_awake})
+    }
+
+    /// Sends `farmhand.helper.status` when the state has changed since the last one sent (FR-32).
+    async fn publish_helper(&self, ctx: &Context) {
+        let payload = self.helper_json();
+        {
+            let mut last = lock(&self.helper_last);
+            if last.as_ref() == Some(&payload) {
+                return;
+            }
+            *last = Some(payload.clone());
+        }
+        let _: Result<Value, _> = ctx
+            .client
+            .call(
+                "events.publish",
+                &json!({"topic": "farmhand.helper.status", "payload": payload}),
+            )
+            .await;
+    }
+
+    /// `farmhand.helper.status`: whether the helper runs and whether keep-awake is on (FR-32).
+    pub async fn helper_status(&self, ctx: Context, _params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        Ok(self.helper_json())
+    }
+
+    /// `farmhand.helper.setKeepAwake {on}`: keep-awake is optional and off by default (FR-32). It
+    /// is saved with the other remote settings and applies at once while the helper runs.
+    pub async fn helper_set_keep_awake(
+        &self,
+        ctx: Context,
+        params: Value,
+    ) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        let on = params["on"].as_bool().ok_or_else(|| invalid("on"))?;
+        lock(&self.profiles).set_keep_awake(on);
+        self.persist(&ctx).await;
+        self.reconcile_remote();
+        self.publish_helper(&ctx).await;
+        Ok(json!({"keepAwake": on}))
     }
 
     fn remote_json(&self) -> Value {
@@ -772,6 +835,7 @@ impl App {
             .map_err(Self::profile_err)?;
         self.persist(&ctx).await;
         self.reconcile_remote();
+        self.publish_helper(&ctx).await;
         Ok(self.remote_json())
     }
 
@@ -1574,6 +1638,8 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     route!("farmhand.profiles.signIn", profiles_sign_in);
     route!("farmhand.remote.status", remote_status);
     route!("farmhand.remote.set", remote_set);
+    route!("farmhand.helper.status", helper_status);
+    route!("farmhand.helper.setKeepAwake", helper_set_keep_awake);
     route!("farmhand.sessions.list", sessions_list);
     route!("farmhand.sessions.get", sessions_get);
     route!("farmhand.sessions.rename", sessions_rename);

@@ -17,7 +17,7 @@ keepAlive = true                # Croft keeps the sidecar running
 id = "chat"
 required = true
 memory = { views = "60MB", sidecar = "30MB" }
-permissions = { process = ["claude"], fs = { read = ["project", "~/.claude*", "~/Library/Application Support/Claude/claude-code-sessions"] } }
+permissions = { process = ["claude", "caffeinate"], fs = { read = ["project", "~/.claude*", "~/Library/Application Support/Claude/claude-code-sessions"] } }
 
 [[parts]]
 id = "session-panel"
