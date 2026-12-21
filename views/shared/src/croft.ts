@@ -10,12 +10,11 @@ export interface Peer {
 }
 
 /**
- * The prefix of every topic the sidecar publishes (`farmhand.chat.event`, …): one constant, so a
- * rename is one change here and one in the sidecar. OPEN (asked of the user, M4-1): Croft's real host
- * refuses `events.publish` for a topic that does not start with the sprout id, so the real host needs
- * `srctool.farmhand.`; until that protocol change is decided this stays the name the sidecar uses.
+ * The prefix of every topic the sidecar publishes (`srctool.farmhand.chat.event`, …): one constant. Croft's
+ * real host refuses `events.publish` for a topic that does not start with the sprout id, so every
+ * topic starts with `srctool.farmhand.` (decided by the user, M4); the sidecar spells the same names.
  */
-export const TOPIC_PREFIX = "farmhand.";
+export const TOPIC_PREFIX = "srctool.farmhand.";
 
 /** The `Host` the controllers use: a call to the sprout's own sidecar (`sidecar.call`, no permission). */
 export function hostFrom(peer: Peer): { call<T>(method: string, params?: unknown): Promise<T> } {

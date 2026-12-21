@@ -200,7 +200,7 @@ export class ChatController {
   }
 
   /**
-   * The profile's sign-in changed (`farmhand.profile.status`, FR-37). Signed out: this chat is
+   * The profile's sign-in changed (`srctool.farmhand.profile.status`, FR-37). Signed out: this chat is
    * paused, kept as it is. Signed in again: the pause ends and the message that did not get an
    * answer is sent again, with no restart. Other profiles' events are not this chat's.
    */

@@ -60,7 +60,7 @@ fn nfr_1_stdout_to_view_under_100ms() {
                     continue;
                 };
                 let rpc = format!(
-                    "{{\"jsonrpc\":\"2.0\",\"method\":\"farmhand.chat.event\",\"params\":{{\"sent\":{stamp},\"event\":{json}}}}}"
+                    "{{\"jsonrpc\":\"2.0\",\"method\":\"srctool.farmhand.chat.event\",\"params\":{{\"sent\":{stamp},\"event\":{json}}}}}"
                 );
                 if writeln!(host_in, "{rpc}")
                     .and_then(|()| host_in.flush())

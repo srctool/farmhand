@@ -219,7 +219,7 @@ export class SessionsController {
   }
 
   /**
-   * A chat started, waited, finished or stopped (`farmhand.chat.state`): marks the rows again from
+   * A chat started, waited, finished or stopped (`srctool.farmhand.chat.state`): marks the rows again from
    * the sidecar's live chats (FR-14). A cheap in-memory call, so it is not debounced.
    */
   async onChatState(): Promise<void> {
@@ -240,7 +240,7 @@ export class SessionsController {
   }
 
   /**
-   * A profile's sign-in changed (`farmhand.profile.status`, FR-37): the "Signed out" badge in the
+   * A profile's sign-in changed (`srctool.farmhand.profile.status`, FR-37): the "Signed out" badge in the
    * profile menu follows. The other profiles keep what they show.
    */
   onProfileStatus(e: { profileId: string; signedIn: boolean; signInFailed?: boolean }): void {

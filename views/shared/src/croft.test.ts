@@ -75,8 +75,8 @@ test("FR-3 a subscribe the host refuses is not fatal", async () => {
 });
 
 test("the topic prefix is the one the sidecar publishes with today", () => {
-  assert.equal(TOPIC_PREFIX, "farmhand.");
-  assert.equal(topicOf("chat.event"), "farmhand.chat.event");
+  assert.equal(TOPIC_PREFIX, "srctool.farmhand.");
+  assert.equal(topicOf("chat.event"), "srctool.farmhand.chat.event");
 });
 
 test("FR-3 a file URI becomes the path the sidecar runs claude in", () => {

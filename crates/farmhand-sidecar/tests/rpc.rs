@@ -223,7 +223,7 @@ fn start_params(root: &Path) -> Value {
 }
 
 fn is_state(state: &'static str) -> impl Fn(&str, &Value) -> bool {
-    move |t, v| t == "farmhand.chat.state" && v["state"] == state
+    move |t, v| t == "srctool.farmhand.chat.state" && v["state"] == state
 }
 
 #[tokio::test]
@@ -238,7 +238,7 @@ async fn fr_3_starting_a_chat_publishes_its_events_and_states_to_the_host() {
     let kinds: Vec<&str> = host
         .published
         .iter()
-        .filter(|(t, _)| t == "farmhand.chat.event")
+        .filter(|(t, _)| t == "srctool.farmhand.chat.event")
         .filter_map(|(_, v)| v["event"]["kind"].as_str())
         .collect();
     assert_eq!(kinds.first(), Some(&"user"));
@@ -246,7 +246,7 @@ async fn fr_3_starting_a_chat_publishes_its_events_and_states_to_the_host() {
     let states: Vec<&str> = host
         .published
         .iter()
-        .filter(|(t, _)| t == "farmhand.chat.state")
+        .filter(|(t, _)| t == "srctool.farmhand.chat.state")
         .filter_map(|(_, v)| v["state"].as_str())
         .collect();
     assert_eq!(states, ["starting", "running", "idle"]);
@@ -293,7 +293,7 @@ async fn fr_6_a_permission_call_waits_for_the_users_answer_then_returns_allow() 
     let chat = host
         .published
         .iter()
-        .find(|(t, _)| t == "farmhand.chat.state")
+        .find(|(t, _)| t == "srctool.farmhand.chat.state")
         .map(|(_, v)| v["chatId"].clone());
     let _ = chat;
     // Claude Code asks for the tool call it just made.
@@ -301,7 +301,7 @@ async fn fr_6_a_permission_call_waits_for_the_users_answer_then_returns_allow() 
         .start_request("mcp.call", json!({"tool": "farmhand_permission", "input": {"tool_name": "Bash", "input": {"command": "touch x"}, "tool_use_id": "toolu_touch"}}))
         .await;
     let event = host
-        .until(|t, v| t == "farmhand.chat.event" && v["event"]["kind"] == "permission")
+        .until(|t, v| t == "srctool.farmhand.chat.event" && v["event"]["kind"] == "permission")
         .await;
     assert_eq!(event["event"]["tool"], "Bash");
     let request_id = event["event"]["requestId"].as_str().unwrap().to_owned();
@@ -343,7 +343,7 @@ async fn fr_6_deny_reaches_claude_and_stop_denies_what_is_waiting() {
         .start_request("mcp.call", json!({"tool": "farmhand_permission", "input": {"tool_name": "Bash", "input": {"command": "rm x"}, "tool_use_id": "toolu_touch"}}))
         .await;
     let event = host
-        .until(|t, v| t == "farmhand.chat.event" && v["event"]["kind"] == "permission")
+        .until(|t, v| t == "srctool.farmhand.chat.event" && v["event"]["kind"] == "permission")
         .await;
     let chat = event["chatId"].clone();
     host.request("farmhand.chat.stop", json!({"chatId": chat}))
@@ -367,7 +367,7 @@ async fn fr_6_a_call_with_an_unknown_tool_use_id_uses_the_only_running_chat() {
         .start_request("mcp.call", json!({"tool": "farmhand_permission", "input": {"tool_name": "Bash", "input": {"command": "ls"}, "tool_use_id": "toolu_unknown"}}))
         .await;
     let event = host
-        .until(|t, v| t == "farmhand.chat.event" && v["event"]["kind"] == "permission")
+        .until(|t, v| t == "srctool.farmhand.chat.event" && v["event"]["kind"] == "permission")
         .await;
     host.request(
         "farmhand.chat.permission",
@@ -1039,7 +1039,7 @@ async fn fr_6_allow_for_this_chat_answers_the_next_call_without_asking_and_a_bad
     let ask = |command: &str| json!({"tool": "farmhand_permission", "input": {"tool_name": "Bash", "input": {"command": command}, "tool_use_id": "toolu_touch"}});
     let call = host.start_request("mcp.call", ask("ls -la")).await;
     let event = host
-        .until(|t, v| t == "farmhand.chat.event" && v["event"]["kind"] == "permission")
+        .until(|t, v| t == "srctool.farmhand.chat.event" && v["event"]["kind"] == "permission")
         .await;
     let request_id = event["event"]["requestId"].as_str().unwrap().to_owned();
     let bad = host
@@ -1601,7 +1601,7 @@ async fn fr_14_two_chats_run_at_once_the_one_that_waits_is_marked_and_the_dock_b
         .start_request("mcp.call", json!({"tool": "farmhand_permission", "input": {"tool_name": "Bash", "input": {"command": "touch x"}, "tool_use_id": "toolu_touch"}}))
         .await;
     let event = host
-        .until(|t, v| t == "farmhand.chat.event" && v["event"]["kind"] == "permission")
+        .until(|t, v| t == "srctool.farmhand.chat.event" && v["event"]["kind"] == "permission")
         .await;
     let waiting_chat = event["chatId"].as_str().expect("chat").to_owned();
     let badge = host.until(|t, v| t == "ui.badge" && v["count"] == 1).await;
@@ -1784,7 +1784,7 @@ async fn work_chat_waits(host: &mut Host, work: &str) -> (String, Id) {
         .await;
     let event = tokio::time::timeout(
         Duration::from_secs(5),
-        host.until(|t, v| t == "farmhand.chat.event" && v["event"]["kind"] == "permission"),
+        host.until(|t, v| t == "srctool.farmhand.chat.event" && v["event"]["kind"] == "permission"),
     )
     .await
     .unwrap_or_else(|_| panic!("no permission event: {:?}", host.published));
@@ -1947,7 +1947,7 @@ async fn ac_13_a_chat_that_fails_to_sign_in_marks_only_its_profile_and_pauses_ne
         .outcome
         .expect("the first chat starts: the failure comes from Claude Code");
     let event = host
-        .until(|t, v| t == "farmhand.profile.status" && v["signedIn"] == false)
+        .until(|t, v| t == "srctool.farmhand.profile.status" && v["signedIn"] == false)
         .await;
     assert_eq!(event["profileId"], work.as_str());
     assert_eq!(signed_in_flag(&mut host, &work).await, false);
@@ -1982,7 +1982,7 @@ async fn ac_13_sign_in_again_runs_claudes_own_login_for_that_profile_and_the_cha
         .await
         .outcome
         .expect("start");
-    host.until(|t, v| t == "farmhand.profile.status" && v["signedIn"] == false)
+    host.until(|t, v| t == "srctool.farmhand.profile.status" && v["signedIn"] == false)
         .await;
     host.published.clear();
     let first = host
@@ -2001,7 +2001,7 @@ async fn ac_13_sign_in_again_runs_claudes_own_login_for_that_profile_and_the_cha
         "a second click opens no second login"
     );
     let done = host
-        .until(|t, v| t == "farmhand.profile.status" && v["signedIn"] == true)
+        .until(|t, v| t == "srctool.farmhand.profile.status" && v["signedIn"] == true)
         .await;
     assert_eq!(done["profileId"], work.as_str());
     assert_eq!(signed_in_flag(&mut host, &work).await, true);
@@ -2034,7 +2034,7 @@ async fn ac_13_a_login_that_fails_leaves_the_profile_signed_out_and_says_so() {
         .outcome
         .expect("started");
     let event = host
-        .until(|t, v| t == "farmhand.profile.status" && v["signInFailed"] == true)
+        .until(|t, v| t == "srctool.farmhand.profile.status" && v["signInFailed"] == true)
         .await;
     assert_eq!(event["signedIn"], false);
     assert!(
@@ -2083,7 +2083,9 @@ async fn fr_24_the_profile_switcher_gets_its_items_and_a_pick_switches_the_shown
         Some(json!({"switcherId": "profile", "itemId": work_id})),
     ))
     .await;
-    let changed = host.until(|t, _| t == "farmhand.profile.changed").await;
+    let changed = host
+        .until(|t, _| t == "srctool.farmhand.profile.changed")
+        .await;
     assert_eq!(changed["current"], work_id.as_str());
     let list = host
         .request("farmhand.profiles.list", json!({}))
@@ -2118,7 +2120,7 @@ async fn fr_24_a_command_the_host_runs_reaches_the_views_as_an_event_and_only_fa
         .await
         .outcome
         .expect("execute");
-    let event = host.until(|t, _| t == "farmhand.command").await;
+    let event = host.until(|t, _| t == "srctool.farmhand.command").await;
     assert_eq!(event["id"], "farmhand.findInChat");
     let other = host
         .request("commands.execute", json!({"id": "graft.commit"}))
@@ -2393,12 +2395,12 @@ async fn wait_for_caffeinate(record: &Path, n: usize) -> Vec<(String, String)> {
     );
 }
 
-/// The `farmhand.helper.status` events the sidecar has sent, in order. Used by the unix status test.
+/// The `srctool.farmhand.helper.status` events the sidecar has sent, in order. Used by the unix status test.
 #[cfg(unix)]
 fn helper_events(host: &Host) -> Vec<Value> {
     host.published
         .iter()
-        .filter(|(topic, _)| topic == "farmhand.helper.status")
+        .filter(|(topic, _)| topic == "srctool.farmhand.helper.status")
         .map(|(_, payload)| payload.clone())
         .collect()
 }
@@ -2516,7 +2518,7 @@ async fn fr_32_keep_awake_is_not_started_where_it_is_not_built() {
     let _ = std::fs::remove_dir_all(&storage);
 }
 
-/// FR-32: `farmhand.helper.status` is sent on each change of the helper's state, and not otherwise.
+/// FR-32: the `srctool.farmhand.helper.status` event is sent on each change of the helper's state, and not otherwise.
 #[cfg(unix)]
 #[tokio::test]
 async fn fr_32_the_helper_status_event_is_sent_on_each_change_and_not_otherwise() {

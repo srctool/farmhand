@@ -40,7 +40,7 @@ export type ChatEvent =
   | { kind: "usage"; inputTokens: number; outputTokens: number; contextPercent: number | null }
   | { kind: "unsupported"; raw: string };
 
-/** The event `farmhand.profile.status`: a profile's sign-in changed (FR-37). */
+/** The event `srctool.farmhand.profile.status`: a profile's sign-in changed (FR-37). */
 export interface ProfileStatusEvent {
   profileId: string;
   signedIn: boolean;
