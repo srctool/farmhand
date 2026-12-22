@@ -38,14 +38,14 @@ Croft's git model applies to every sprout; the wording follows Bloom's `AGENTS.m
 3. **Ledger** `plans/progress.md`: one line per state change, plus `Ruling:` lines (`what — why — cost if wrong`).
 4. **Worktrees:** every task runs in its **own git worktree** on its own branch, cut from the **milestone branch** (`milestone/m<n>`, see 8), **inside the repository** under `.worktree/` (git-ignored): `git worktree add -b <type>/<task-id>-<slug> .worktree/<task-id>-<slug> origin/milestone/m<n>`. Never outside the repository. Nothing is edited or committed in the main checkout, and nothing is committed directly to `milestone/*`, `develop` or `main`.
 5. **Commits** on the task's branch: Conventional Commits, `git commit -s`, one per task unless asked otherwise.
-6. **Pull requests:** when the task is done and the checks pass, push the branch and open a **pull request to the milestone branch**: what changed, real test output, rulings, `Closes #<issue>`. The user reviews and merges.
+6. **Pull requests:** when the task is done and the checks pass, push the branch and open a **pull request to the milestone branch**: what changed, real test output, rulings, `Closes #<issue>`. The user reviews and merges, except that the Project Manager squash-merges a task PR into a milestone branch once its CI is green (the user's standing go-ahead).
 7. **Clean up after every merge:** remove the task's worktree (`git worktree remove <path>`), delete its local and remote branch, and fast-forward the local milestone branch (`git fetch`). The main checkout stays on `develop`. No merged worktree is left behind.
 8. **Branches:** the milestone branch is where the work happens, `develop` is where it is tested, and `main` changes only when a release is published.
    - **`milestone/m<n>`**: cut from `develop` when the milestone starts. Task PRs are **squash-merged** into it. Don't stack a task branch on another unmerged task branch.
    - **`develop`**: the default branch. When a milestone is done, one PR merges `milestone/m<n>` into `develop` with a **merge commit**, then the milestone branch is deleted.
    - **`main`**: one PR merges `develop` into `main` with a **merge commit** when a release is published; the tag goes on that merge commit.
    - Milestone branches are merged into `develop`, and `main` is updated, only on the user's go-ahead.
-9. **Roles:** Developers implement and test. Git and GitHub work (commit, push, PR, CI, conflicts, merge, board, cleanup) is done by the Project Manager session. Nothing is merged without the user's explicit go-ahead.
+9. **Roles:** Developers implement and test. Git and GitHub work (commit, push, PR, CI, conflicts, merge, board, cleanup) is done by the Project Manager session. Nothing is merged without the user's explicit go-ahead. The one standing go-ahead is the squash-merge of a green task PR into a milestone branch (6); merges into `develop` or `main`, releases, tags, force-pushes, rebases and review-comment fixes each need the user's own yes.
 
 ## 4. Testing rules
 
