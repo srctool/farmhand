@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::process::ProcessSpec;
+
 /// How long a sign-in status is trusted before it is asked for again (Architecture › Profiles).
 pub const STATUS_TTL_SECS: u64 = 10 * 60;
 
@@ -513,11 +515,15 @@ impl StatusCache {
 
 /// Runs `<claude> auth status --json` for a profile with the right `CLAUDE_CONFIG_DIR`.
 pub fn run_auth_status(claude: &Path, config: &ConfigDir) -> io::Result<String> {
-    let mut cmd = std::process::Command::new(claude);
-    cmd.args(["auth", "status", "--json"]);
-    apply_config_dir(&mut cmd, config);
-    let out = cmd.output()?;
+    let out = auth_status_spec(claude, config).to_command().output()?;
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// `<claude> auth status --json` for a profile, as data (#66).
+pub fn auth_status_spec(claude: &Path, config: &ConfigDir) -> ProcessSpec {
+    let mut spec = ProcessSpec::new(claude, &["auth", "status", "--json"]).with_config_dir(config);
+    spec.piped = true;
+    spec
 }
 
 /// Sets or removes `CLAUDE_CONFIG_DIR` on a command, exactly as the profile says.

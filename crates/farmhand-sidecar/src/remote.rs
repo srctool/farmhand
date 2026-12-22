@@ -8,11 +8,13 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
 
 use farmhand_core::helper::keep_awake;
+use farmhand_core::process::ProcessSpec;
 use farmhand_core::profiles::ProfileSet;
-use farmhand_core::remote::{Target, command, targets};
+use farmhand_core::remote::{Target, spec, targets};
+
+use crate::spawn::{Spawned, Spawner};
 
 /// How one target's process is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,14 +25,19 @@ pub enum State {
 }
 
 /// Whether a slot holds a process that is still running.
-fn alive(slot: &mut Option<Child>) -> bool {
-    slot.as_mut()
-        .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+fn alive(slot: &Option<Spawned>) -> bool {
+    slot.as_ref().is_some_and(Spawned::alive)
+}
+
+/// Ends a process and waits for it.
+fn end(process: &Spawned) {
+    process.control.kill();
+    let _ = process.wait();
 }
 
 #[derive(Default)]
 pub struct Remote {
-    children: BTreeMap<Target, Option<Child>>,
+    children: BTreeMap<Target, Option<Spawned>>,
 }
 
 impl Remote {
@@ -38,6 +45,7 @@ impl Remote {
     /// starts what is missing or has ended. Returns how many are running.
     pub fn reconcile(
         &mut self,
+        spawner: &Spawner,
         claude: &Path,
         profiles: &ProfileSet,
         env: &[(String, String)],
@@ -50,24 +58,20 @@ impl Remote {
             .cloned()
             .collect();
         for t in stale {
-            if let Some(Some(mut child)) = self.children.remove(&t) {
-                let _ = child.kill();
-                let _ = child.wait();
+            if let Some(Some(process)) = self.children.remove(&t) {
+                end(&process);
             }
         }
         for t in wanted {
-            if self.children.get_mut(&t).is_some_and(alive) {
+            if self.children.get(&t).is_some_and(alive) {
                 continue;
             }
             let Some(profile) = profiles.get(&t.profile_id) else {
                 continue;
             };
-            let mut cmd = command(claude, profile, Path::new(&t.folder));
-            cmd.envs(env.iter().map(|(k, v)| (k, v)));
-            cmd.stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            self.children.insert(t, cmd.spawn().ok());
+            let mut process = spec(claude, profile, Path::new(&t.folder));
+            process.env.extend(env.iter().cloned());
+            self.children.insert(t, spawner.spawn(&process).ok());
         }
         self.children.values().filter(|c| c.is_some()).count()
     }
@@ -75,7 +79,7 @@ impl Remote {
     /// Every target that should run, with its state.
     pub fn status(&mut self) -> Vec<(Target, State)> {
         self.children
-            .iter_mut()
+            .iter()
             .map(|(t, c)| {
                 (
                     t.clone(),
@@ -95,10 +99,9 @@ impl Remote {
     }
 
     pub fn shutdown(&mut self) {
-        for (_, child) in std::mem::take(&mut self.children) {
-            if let Some(mut child) = child {
-                let _ = child.kill();
-                let _ = child.wait();
+        for (_, process) in std::mem::take(&mut self.children) {
+            if let Some(process) = process {
+                end(&process);
             }
         }
     }
@@ -115,14 +118,14 @@ impl Drop for Remote {
 /// sidecar goes (`caffeinate -w` ends with the sidecar's pid, and `Drop` kills it first).
 #[derive(Default)]
 pub struct KeepAwake {
-    child: Option<Child>,
+    child: Option<Spawned>,
 }
 
 impl KeepAwake {
     /// Brings the process in line with `wanted`. `program` replaces `caffeinate` (tests pass a stub).
     /// Returns whether it is running afterwards. Where [`keep_awake`] builds nothing (not macOS),
     /// nothing is started.
-    pub fn reconcile(&mut self, wanted: bool, program: Option<&Path>) -> bool {
+    pub fn reconcile(&mut self, spawner: &Spawner, wanted: bool, program: Option<&Path>) -> bool {
         if !wanted {
             self.stop();
             return false;
@@ -134,26 +137,20 @@ impl KeepAwake {
             return false;
         };
         let program = program.map_or_else(|| Path::new(tool).to_owned(), Path::to_owned);
-        self.child = Command::new(program)
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.child = spawner.spawn(&ProcessSpec::new(program, &args)).ok();
         self.running()
     }
 
     /// Whether the process is still running. A process that ended on its own is not restarted by
     /// a loop; the next reconcile starts it again.
     pub fn running(&mut self) -> bool {
-        alive(&mut self.child)
+        alive(&self.child)
     }
 
     fn stop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(process) = self.child.take() {
+            end(&process);
         }
     }
 }

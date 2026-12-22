@@ -182,6 +182,7 @@ fn config(stream: &str, extra: &[(&str, &str)], storage: &Path) -> Config {
         login_poll: Some(Duration::from_millis(20)),
         login_wait: Some(Duration::from_secs(5)),
         caffeinate: None,
+        pool: None,
     }
 }
 

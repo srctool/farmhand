@@ -12,7 +12,8 @@
 use std::path::Path;
 use std::process::Command;
 
-use crate::profiles::{Profile, ProfileSet, apply_config_dir};
+use crate::process::ProcessSpec;
+use crate::profiles::{Profile, ProfileSet};
 
 /// One Remote Control process to run: a profile and one of its folders.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -45,13 +46,20 @@ pub fn targets(profiles: &ProfileSet) -> Vec<Target> {
 /// The command for one target. Only `--spawn same-dir` and a name are passed: nothing that lets
 /// cloud sessions run unattended (`--allow-unattended-tool-calls`) and no permission mode, so the
 /// profile's own Claude Code settings decide what a remote session may do.
+pub fn spec(claude: &Path, profile: &Profile, folder: &Path) -> ProcessSpec {
+    let name = format!("{} · {}", profile.name, last_part(folder));
+    let mut spec = ProcessSpec::new(
+        claude,
+        &["remote-control", "--spawn", "same-dir", "--name", &name],
+    )
+    .with_config_dir(&profile.config_dir());
+    spec.cwd = Some(folder.to_owned());
+    spec
+}
+
+/// [`spec`] as a process to start directly.
 pub fn command(claude: &Path, profile: &Profile, folder: &Path) -> Command {
-    let mut cmd = Command::new(claude);
-    cmd.args(["remote-control", "--spawn", "same-dir", "--name"])
-        .arg(format!("{} · {}", profile.name, last_part(folder)));
-    cmd.current_dir(folder);
-    apply_config_dir(&mut cmd, &profile.config_dir());
-    cmd
+    spec(claude, profile, folder).to_command()
 }
 
 fn last_part(folder: &Path) -> String {

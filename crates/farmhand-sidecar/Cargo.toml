@@ -27,7 +27,9 @@ serde_json = "1.0"
 croft-protocol = { git = "https://github.com/srctool/croft", tag = "v0.1.0" }
 srctool-sprout = { git = "https://github.com/srctool/croft", tag = "v0.1.0" }
 # The SDK is async; one thread is enough for a sidecar (MIT).
-tokio = { version = "1.54", features = ["macros", "rt", "sync", "time"] }
+tokio = { version = "1.54", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+# Croft sends a program's output as base64 (MIT OR Apache-2.0).
+base64 = "0.22"
 
 [dev-dependencies]
 # Playing the host over an in-memory pipe, as Croft's own SDK tests do (MIT OR Apache-2.0).
