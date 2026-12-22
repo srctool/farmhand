@@ -2187,6 +2187,32 @@ fn two_profiles_on_disk(storage: &Path) -> (PathBuf, PathBuf) {
     (personal, work)
 }
 
+/// FR-32, M4-2: Croft starts the sidecar at login and sends no request. The saved Remote Control
+/// comes back at once, from `initialized`, not at the first request.
+#[tokio::test]
+async fn fr_32_remote_control_that_was_left_on_starts_without_any_request() {
+    let mut host = ready_recording("simple-reply", &[]).await;
+    let storage = host.storage.clone();
+    let folder = storage.join("proj-work");
+    let cfg = storage.join("claude-work");
+    for dir in [&folder, &cfg] {
+        std::fs::create_dir_all(dir).expect("folder");
+    }
+    let saved = json!({"version": 1, "next_id": 2, "current": "p1", "profiles": [
+        {"id": "p1", "name": "Work", "icon": "", "folder": cfg.display().to_string(),
+         "folders": [folder.display().to_string()], "remote": true}]});
+    std::fs::write(storage.join("profiles.json"), saved.to_string()).expect("profiles");
+
+    // Only the host's own answers are given: no request of the views is sent.
+    let status = host
+        .until(|t, v| t == "srctool.farmhand.helper.status" && v["running"] == true)
+        .await;
+    assert_eq!(status["running"], true);
+    let starts = wait_for_starts(&host, 1).await;
+    assert!(starts[0].0.ends_with("proj-work"), "{starts:?}");
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
 /// FR-32: the helper runs only while some profile has Remote Control on. Turning the last one off
 /// stops every process it started.
 #[tokio::test]
