@@ -1799,7 +1799,15 @@ pub fn sprout(app: Arc<App>) -> Sprout {
             async move { hub.exit(&p) }
         });
     }
-    s
+    // Croft starts the sidecar at login (`contributes.startActions`, FR-32) and nobody has asked it
+    // anything yet: read the saved profiles now, which brings Remote Control and keep-awake back,
+    // instead of waiting for the first request (M4-2, #72).
+    let a = app;
+    s.on_initialized(move |ctx| async move {
+        let b = a.clone();
+        let c = ctx.clone();
+        let _ = a.on_pool(&ctx, async move { b.load(&c).await }).await;
+    })
 }
 
 fn paths(list: &[PathBuf]) -> Vec<String> {
