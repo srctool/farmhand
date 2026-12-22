@@ -12,6 +12,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::process::ProcessSpec;
+
 /// The oldest Claude Code Farmhand supports: the only version the M0 spikes could test
 /// (`plans/spikes/M0-findings.md`). CI should add an older pin before this is lowered.
 pub const MINIMUM: Version = Version {
@@ -187,9 +189,16 @@ pub fn find(lookup: &Lookup) -> Result<(PathBuf, Source), ClaudeError> {
     Err(ClaudeError::NotFound { searched })
 }
 
+/// `<path> --version`, as data (#66). Its output is the version.
+pub fn version_spec(path: &Path) -> ProcessSpec {
+    let mut spec = ProcessSpec::new(path, &["--version"]);
+    spec.piped = true;
+    spec
+}
+
 /// Runs `<path> --version` and returns its stdout.
 pub fn run_version(path: &Path) -> io::Result<String> {
-    let out = Command::new(path).arg("--version").output()?;
+    let out = version_spec(path).to_command().output()?;
     if !out.status.success() {
         return Err(io::Error::other(format!("exited with {}", out.status)));
     }
@@ -221,6 +230,42 @@ pub fn check_with(
     Ok(Check {
         path,
         source,
+        version,
+        supported: true,
+        minimum: MINIMUM,
+    })
+}
+
+/// The `Check` for a `claude` found by Croft's own `PATH` search: no path to look for, only the
+/// version `run` read from `claude --version` (#66, where Croft starts programs by bare name).
+pub fn check_named(
+    name: &str,
+    run: impl Fn(&Path) -> io::Result<String>,
+) -> Result<Check, ClaudeError> {
+    let path = PathBuf::from(name);
+    let output = run(&path).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => ClaudeError::NotFound {
+            searched: vec![path.clone()],
+        },
+        _ => ClaudeError::Unreadable {
+            path: path.clone(),
+            detail: e.to_string(),
+        },
+    })?;
+    let version = Version::parse(&output).ok_or_else(|| ClaudeError::Unreadable {
+        path: path.clone(),
+        detail: format!("unrecognised output {:?}", output.trim()),
+    })?;
+    if version < MINIMUM {
+        return Err(ClaudeError::TooOld {
+            path,
+            version,
+            minimum: MINIMUM,
+        });
+    }
+    Ok(Check {
+        path,
+        source: Source::Path,
         version,
         supported: true,
         minimum: MINIMUM,
@@ -328,21 +373,26 @@ impl ChatCommand {
         a
     }
 
-    /// The process to spawn: piped stdin, stdout and stderr, in the project root, with
-    /// `CLAUDE_CONFIG_DIR` set or removed as the profile says. The rest of the environment is
-    /// inherited (`PATH`, `HOME` and proxies are needed).
-    pub fn command(&self) -> Command {
-        let mut cmd = Command::new(&self.claude);
-        cmd.args(self.args()).current_dir(&self.root);
+    /// The process to start, as data: piped input and output, in the project root, with
+    /// `CLAUDE_CONFIG_DIR` set or removed as the profile says. A direct start inherits the rest of
+    /// the environment; Croft's start has its own cleaned one (`PATH`, `HOME`, `LANG`, …), and
+    /// Farmhand adds nothing to it but what is in `env` (#66).
+    pub fn spec(&self) -> ProcessSpec {
+        let mut spec = ProcessSpec::new(self.claude.clone(), &[]);
+        spec.args = self.args();
+        spec.cwd = Some(self.root.clone());
+        spec.piped = true;
         match &self.config_dir {
-            Some(dir) => cmd.env("CLAUDE_CONFIG_DIR", dir),
-            None => cmd.env_remove("CLAUDE_CONFIG_DIR"),
-        };
-        cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
-        cmd.stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        cmd
+            Some(dir) => spec.env.push(("CLAUDE_CONFIG_DIR".to_owned(), dir.clone())),
+            None => spec.env_remove.push("CLAUDE_CONFIG_DIR".to_owned()),
+        }
+        spec.env.extend(self.env.iter().cloned());
+        spec
+    }
+
+    /// [`ChatCommand::spec`] as a process to spawn directly.
+    pub fn command(&self) -> Command {
+        self.spec().to_command()
     }
 }
 

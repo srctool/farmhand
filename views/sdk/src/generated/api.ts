@@ -597,6 +597,15 @@ opened: boolean
 sproutId?: SproutId
 }
 /**
+ * Closes the program's input, so one that reads until the end of its input can finish by itself. Safe to repeat; process.write afterwards fails.
+ * 
+ * This interface was referenced by `PluginApiV0`'s JSON-Schema
+ * via the `definition` "ProcessCloseStdinParams".
+ */
+export interface ProcessCloseStdinParams {
+processId: string
+}
+/**
  * This interface was referenced by `PluginApiV0`'s JSON-Schema
  * via the `definition` "ProcessExitParams".
  */
@@ -637,6 +646,10 @@ args?: string[]
  */
 command: string
 cwd?: Uri
+/**
+ * An absolute folder on this device, outside the open project. Never together with `cwd`. The user is asked once per folder (Allow once, for this session, or always); a sprout that never gets a yes can't run there.
+ */
+cwdPath?: string
 env?: {
 [k: string]: string
 }
@@ -1355,6 +1368,7 @@ export const METHODS = {
   "mcp.call": { kind: "request", direction: "hostToSprout", params: "McpCallParams", result: "McpCallResult" },
   "openers.handle": { kind: "request", direction: "hostToSprout", params: "OpenersHandleParams", result: "OpenersHandleResult" },
   "openers.open": { kind: "request", direction: "sproutToHost", params: "OpenersOpenParams", result: "OpenersOpenResult" },
+  "process.closeStdin": { kind: "request", direction: "sproutToHost", params: "ProcessCloseStdinParams", result: "Null" },
   "process.exit": { kind: "notification", direction: "hostToSprout", params: "ProcessExitParams" },
   "process.kill": { kind: "request", direction: "sproutToHost", params: "ProcessKillParams", result: "Null" },
   "process.output": { kind: "notification", direction: "hostToSprout", params: "ProcessOutputParams" },
@@ -1460,6 +1474,7 @@ export interface MethodTypes {
   "mcp.call": { params: McpCallParams; result: McpCallResult };
   "openers.handle": { params: OpenersHandleParams; result: OpenersHandleResult };
   "openers.open": { params: OpenersOpenParams; result: OpenersOpenResult };
+  "process.closeStdin": { params: ProcessCloseStdinParams; result: Null };
   "process.exit": { params: ProcessExitParams; result: undefined };
   "process.kill": { params: ProcessKillParams; result: Null };
   "process.output": { params: ProcessOutputParams; result: undefined };

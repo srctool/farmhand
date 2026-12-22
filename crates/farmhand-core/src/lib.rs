@@ -14,6 +14,7 @@ pub mod image;
 pub mod mcp;
 pub mod options;
 pub mod outputs;
+pub mod process;
 pub mod profiles;
 pub mod remote;
 pub mod store;

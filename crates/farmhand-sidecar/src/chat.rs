@@ -15,12 +15,12 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
+use crate::spawn::{Control, Spawner, wait};
 use farmhand_core::claude::{ChatCommand, Session, new_session_id};
 use farmhand_core::stream::{
     ChatEvent, Decoder, EncodeError, Frame, LineBuffer, UserMessage, encode_interrupt,
@@ -198,9 +198,12 @@ impl ChatSpec {
 struct Process {
     /// Which process this is, so a late timer never kills its successor.
     generation: u64,
-    stdin: Arc<Mutex<Option<ChildStdin>>>,
-    child: Arc<Mutex<Child>>,
+    stdin: Stdin,
+    child: Arc<dyn Control>,
 }
+
+/// A process's input; taking it out closes it.
+type Stdin = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
 
 struct Chat {
     session_id: String,
@@ -218,6 +221,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Owns the chats and their processes.
 pub struct ChatManager {
     claude: PathBuf,
+    spawner: Spawner,
     notices: Sender<Notice>,
     chats: Chats,
     next_chat: u64,
@@ -230,12 +234,19 @@ impl ChatManager {
         let (notices, rx) = channel();
         let manager = ChatManager {
             claude,
+            spawner: Spawner::Direct,
             notices,
             chats: Arc::default(),
             next_chat: 0,
             stop_grace: STOP_GRACE,
         };
         (manager, rx)
+    }
+
+    /// Starts `claude` through `spawner` (Croft's process API in the sidecar; #66).
+    pub fn with_spawner(mut self, spawner: Spawner) -> ChatManager {
+        self.spawner = spawner;
+        self
     }
 
     /// Changes how long a stopped turn may take before the kill (tests use a short one).
@@ -339,7 +350,7 @@ impl ChatManager {
                 .and_then(|c| c.process.as_ref())
                 .is_some_and(|p| p.generation == generation);
             if still_running {
-                let _ = lock(&child).kill();
+                child.kill();
             }
         });
         Ok(())
@@ -446,7 +457,7 @@ impl ChatManager {
     pub fn shutdown(&self) {
         for chat in lock(&self.chats).values() {
             if let Some(p) = &chat.process {
-                let _ = lock(&p.child).kill();
+                p.child.kill();
             }
         }
     }
@@ -468,25 +479,27 @@ impl ChatManager {
         line: &str,
         message: &UserMessage,
     ) -> Result<(), ChatError> {
-        let mut command = {
+        let process = {
             let chats = lock(&self.chats);
             let chat = chats
                 .get(chat_id)
                 .ok_or_else(|| ChatError::UnknownChat(chat_id.to_owned()))?;
-            chat.spec.command(&self.claude, session).command()
+            chat.spec.command(&self.claude, session).spec()
         };
-        let mut child = command.spawn().map_err(|source| ChatError::Spawn {
-            code: if source.kind() == io::ErrorKind::NotFound {
-                "farmhand-claude-find-notFound"
-            } else {
-                "farmhand-chat-run-exited"
-            },
-            source,
-        })?;
-        let (stdout, stderr, stdin) =
-            (child.stdout.take(), child.stderr.take(), child.stdin.take());
-        let stdin = Arc::new(Mutex::new(stdin));
-        let child = Arc::new(Mutex::new(child));
+        let spawned = self
+            .spawner
+            .spawn(&process)
+            .map_err(|source| ChatError::Spawn {
+                code: if source.kind() == io::ErrorKind::NotFound {
+                    "farmhand-claude-find-notFound"
+                } else {
+                    "farmhand-chat-run-exited"
+                },
+                source,
+            })?;
+        let (stdout, stderr) = (spawned.stdout, spawned.stderr);
+        let stdin: Stdin = Arc::new(Mutex::new(spawned.stdin));
+        let child = spawned.control;
         let generation = {
             let mut chats = lock(&self.chats);
             let chat = chats
@@ -549,7 +562,7 @@ impl Drop for ChatManager {
     }
 }
 
-fn write_line(stdin: &Arc<Mutex<Option<ChildStdin>>>, line: &str) -> io::Result<()> {
+fn write_line(stdin: &Stdin, line: &str) -> io::Result<()> {
     let mut guard = lock(stdin);
     let pipe = guard
         .as_mut()
@@ -579,8 +592,8 @@ fn read_stderr(mut stderr: impl Read, tail: &Mutex<VecDeque<String>>) {
 #[allow(clippy::too_many_arguments)]
 fn watch(
     mut stdout: impl Read,
-    stdin: &Arc<Mutex<Option<ChildStdin>>>,
-    child: &Arc<Mutex<Child>>,
+    stdin: &Stdin,
+    child: &Arc<dyn Control>,
     (tail, stderr_reader): (&Mutex<VecDeque<String>>, Option<thread::JoinHandle<()>>),
     notices: &Sender<Notice>,
     chats: &Chats,
@@ -648,7 +661,7 @@ fn watch(
     if let Some(line) = buffer.finish() {
         handle(line, &mut turn_ended);
     }
-    let exit_code = wait_for_exit(child);
+    let exit_code = wait(&**child);
     // The last stderr lines are part of the report: let the reader finish first.
     if let Some(reader) = stderr_reader {
         let _ = reader.join();
@@ -667,17 +680,5 @@ fn watch(
         send_state(ChatState::Idle, exit_code, Vec::new());
     } else {
         send_state(ChatState::Exited, exit_code, stderr_tail);
-    }
-}
-
-/// Waits for the process without holding its lock, so a stop can still kill it.
-fn wait_for_exit(child: &Arc<Mutex<Child>>) -> Option<i32> {
-    loop {
-        match lock(child).try_wait() {
-            Ok(Some(status)) => return status.code(),
-            Ok(None) => {}
-            Err(_) => return None,
-        }
-        thread::sleep(Duration::from_millis(5));
     }
 }

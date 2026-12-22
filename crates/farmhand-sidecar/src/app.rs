@@ -20,7 +20,7 @@ use farmhand_core::mcp;
 use farmhand_core::options::{Effort, Mode, Options};
 use farmhand_core::outputs::Outputs;
 use farmhand_core::profiles::{
-    ConfigDir, Profile, ProfileError, ProfileSet, SignIn, StatusCache, run_auth_status,
+    ConfigDir, Profile, ProfileError, ProfileSet, SignIn, StatusCache, auth_status_spec,
     store_folder,
 };
 use farmhand_core::store::Store;
@@ -35,6 +35,7 @@ use crate::login::{Ended, Logins};
 use crate::meta::MetaStore;
 use crate::permission::{Answer, Decision, PermissionBridge, Request};
 use crate::remote::{KeepAwake, Remote, State as RemoteState};
+use crate::spawn::{HostSpawner, Spawner};
 use crate::wire;
 use farmhand_core::archive::{self, DesktopArchived};
 
@@ -67,6 +68,10 @@ pub struct Config {
     pub login_wait: Option<Duration>,
     /// Replaces `caffeinate` for keep-awake (FR-32). Tests pass a stub; `None` runs `caffeinate`.
     pub caffeinate: Option<PathBuf>,
+    /// The runtime that waits for Croft's answers. `Some`: programs start through Croft's process
+    /// API (#66) and handlers run on that runtime, so waiting never stops the connection from
+    /// being read. `None`: programs start directly (tests).
+    pub pool: Option<tokio::runtime::Handle>,
 }
 
 #[derive(Default)]
@@ -155,6 +160,8 @@ pub struct App {
     desktop: Mutex<Option<(u64, Vec<DesktopArchived>)>>,
     status: Arc<Mutex<StatusCache>>,
     logins: Arc<Mutex<Logins>>,
+    /// How `claude` and the helper's programs are started (#66).
+    spawner: Spawner,
     loaded: Mutex<bool>,
     out: UnboundedSender<Notice>,
     forward: Mutex<Option<UnboundedReceiver<Notice>>>,
@@ -281,6 +288,9 @@ fn invalid(what: &str) -> RpcError {
 
 impl App {
     pub fn new(config: Config) -> Arc<App> {
+        let spawner = config.pool.clone().map_or(Spawner::Direct, |pool| {
+            Spawner::Host(HostSpawner::new(pool))
+        });
         let (bridge_tx, bridge_rx) = channel();
         let (out, forward) = unbounded_channel();
         let app = Arc::new(App {
@@ -297,6 +307,7 @@ impl App {
             desktop: Mutex::new(None),
             status: Arc::default(),
             logins: Arc::default(),
+            spawner,
             loaded: Mutex::new(false),
             out,
             forward: Mutex::new(Some(forward)),
@@ -379,6 +390,7 @@ impl App {
         let mut guard = lock(&self.manager);
         if guard.is_none() {
             let (manager, rx) = ChatManager::new(claude);
+            let manager = manager.with_spawner(self.spawner.clone());
             *guard = Some(manager);
             spawn_pump(rx, self.shared.clone(), self.out.clone());
         }
@@ -386,15 +398,37 @@ impl App {
     }
 
     fn claude(&self) -> Result<PathBuf, RpcError> {
-        claude::check(&self.config.lookup)
+        self.check_claude()
             .map(|c| c.path)
             .map_err(|e: ClaudeError| rpc_error(e.code(), e.to_string()))
     }
 
+    /// Finds `claude` and its version. Through Croft the program is found by the host, by its bare
+    /// name, so the answer is `claude --version` run there; a path from a setting is not used (#66).
+    fn check_claude(&self) -> Result<claude::Check, ClaudeError> {
+        if self.spawner.is_host() {
+            claude::check_named("claude", |path| {
+                self.spawner.output(&claude::version_spec(path))
+            })
+        } else {
+            claude::check(&self.config.lookup)
+        }
+    }
+
+    /// `claude auth status --json` for a profile's config folder.
+    fn auth_status(
+        spawner: &Spawner,
+        claude: &Path,
+        config: &ConfigDir,
+    ) -> std::io::Result<String> {
+        spawner.output(&auth_status_spec(claude, config))
+    }
+
     /// `farmhand.check`: is a usable Claude Code installed?
     pub fn check(&self) -> Result<Value, RpcError> {
-        let c =
-            claude::check(&self.config.lookup).map_err(|e| rpc_error(e.code(), e.to_string()))?;
+        let c = self
+            .check_claude()
+            .map_err(|e| rpc_error(e.code(), e.to_string()))?;
         Ok(
             json!({"path": c.path.display().to_string(), "version": c.version.to_string(), "supported": c.supported}),
         )
@@ -724,10 +758,11 @@ impl App {
     fn reconcile_remote(&self) {
         let profiles = lock(&self.profiles).clone();
         if let Ok(claude) = self.claude() {
-            lock(&self.remote).reconcile(&claude, &profiles, &self.config.extra_env);
+            lock(&self.remote).reconcile(&self.spawner, &claude, &profiles, &self.config.extra_env);
         }
         let running = lock(&self.remote).running();
         lock(&self.keep_awake).reconcile(
+            &self.spawner,
             running && profiles.keep_awake(),
             self.config.caffeinate.as_deref(),
         );
@@ -1000,7 +1035,9 @@ impl App {
         let mut cache = lock(&self.status);
         cache.forget(&profile.id);
         let now = now_secs();
-        let status = cache.get(&profile, now, |cfg| run_auth_status(&claude, cfg));
+        let status = cache.get(&profile, now, |cfg| {
+            Self::auth_status(&self.spawner, &claude, cfg)
+        });
         match status.map(|s| s.sign_in) {
             Some(SignIn::SignedOut) => {
                 // Keep the mark, so the next check of the list still shows "Signed out".
@@ -1028,11 +1065,18 @@ impl App {
         })?;
         let claude = self.claude()?;
         let started = lock(&self.logins)
-            .start(&id, &claude, &profile.config_dir(), &self.config.extra_env)
+            .start(
+                &self.spawner,
+                &id,
+                &claude,
+                &profile.config_dir(),
+                &self.config.extra_env,
+            )
             .map_err(|e| rpc_error("farmhand-claude-auth-login", e.to_string()))?;
         if started {
             let logins = self.logins.clone();
             let status = self.status.clone();
+            let spawner = self.spawner.clone();
             let client = ctx.client.clone();
             let poll = self.config.login_poll.unwrap_or(Duration::from_secs(1));
             let wait = self.config.login_wait.unwrap_or(Duration::from_secs(600));
@@ -1058,7 +1102,9 @@ impl App {
                     cache.forget(&profile.id);
                     matches!(
                         cache
-                            .get(&profile, now_secs(), |cfg| run_auth_status(&claude, cfg))
+                            .get(&profile, now_secs(), |cfg| {
+                                Self::auth_status(&spawner, &claude, cfg)
+                            })
                             .map(|s| s.sign_in),
                         Some(SignIn::SignedIn { .. } | SignIn::Unverified { .. })
                     )
@@ -1089,7 +1135,9 @@ impl App {
         let claude = self.claude()?;
         let now = now_secs();
         // A short command; it runs here rather than on a blocking thread.
-        let status = lock(&self.status).get(&profile, now, |cfg| run_auth_status(&claude, cfg));
+        let status = lock(&self.status).get(&profile, now, |cfg| {
+            Self::auth_status(&self.spawner, &claude, cfg)
+        });
         let Some(status) = status else {
             return Err(rpc_error(
                 "farmhand-claude-auth-signedOut",
@@ -1613,19 +1661,63 @@ impl App {
     }
 }
 
+impl Drop for App {
+    fn drop(&mut self) {
+        // The fields drop next and would kill their programs one by one through Croft.
+        if let Spawner::Host(host) = &self.spawner {
+            host.detach();
+        }
+    }
+}
+
+impl App {
+    /// Remembers the connection to Croft for starting programs (the first handler that runs has it).
+    fn attach(&self, ctx: &Context) {
+        if let Spawner::Host(host) = &self.spawner {
+            host.attach(&ctx.client);
+        }
+    }
+
+    /// Runs a handler on the pool when there is one. A handler may wait for Croft (a program's
+    /// start, its input, its end); on the connection's own runtime that would stop the connection
+    /// from reading the answer (#66).
+    async fn on_pool<T: Send + 'static>(
+        self: &Arc<Self>,
+        ctx: &Context,
+        work: impl std::future::Future<Output = Result<T, RpcError>> + Send + 'static,
+    ) -> Result<T, RpcError> {
+        self.attach(ctx);
+        match &self.config.pool {
+            None => work.await,
+            Some(pool) => pool.spawn(work).await.unwrap_or_else(|e| {
+                Err(RpcError::with_message(
+                    ErrorCode::InternalError,
+                    format!("handler failed: {e}"),
+                ))
+            }),
+        }
+    }
+}
+
 /// The sidecar with every method Farmhand serves.
 pub fn sprout(app: Arc<App>) -> Sprout {
     let a = app.clone();
-    let mut s = Sprout::new().method("farmhand.check", move |_ctx, _p: Value| {
+    let mut s = Sprout::new().method("farmhand.check", move |ctx, _p: Value| {
         let a = a.clone();
-        async move { a.check() }
+        async move {
+            let b = a.clone();
+            a.on_pool(&ctx, async move { b.check() }).await
+        }
     });
     macro_rules! route {
         ($name:literal, $method:ident) => {{
             let a = app.clone();
             s = s.method($name, move |ctx, p: Value| {
                 let a = a.clone();
-                async move { a.$method(ctx, p).await }
+                async move {
+                    let (b, c) = (a.clone(), ctx.clone());
+                    a.on_pool(&ctx, async move { b.$method(c, p).await }).await
+                }
             });
         }};
     }
@@ -1664,18 +1756,50 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     let a = app.clone();
     s = s.method("commands.execute", move |ctx, p: Value| {
         let a = a.clone();
-        async move { a.commands_execute(ctx, p).await }
+        async move {
+            let (b, c) = (a.clone(), ctx.clone());
+            a.on_pool(&ctx, async move { b.commands_execute(c, p).await })
+                .await
+        }
     });
     let a = app.clone();
     s = s.notification("switchers.selected", move |ctx, p: Value| {
         let a = a.clone();
-        async move { a.switcher_selected(ctx, p).await }
+        async move {
+            a.attach(&ctx);
+            match a.config.pool.clone() {
+                // It may start or stop programs: not on the connection's own runtime.
+                Some(pool) => {
+                    let work = a.clone();
+                    drop(pool.spawn(async move { work.switcher_selected(ctx, p).await }));
+                }
+                None => a.switcher_selected(ctx, p).await,
+            }
+        }
     });
-    let a = app;
-    s.method("mcp.call", move |ctx, p: Value| {
+    let a = app.clone();
+    s = s.method("mcp.call", move |ctx, p: Value| {
         let a = a.clone();
-        async move { a.mcp_call(ctx, p).await }
-    })
+        async move {
+            let (b, c) = (a.clone(), ctx.clone());
+            a.on_pool(&ctx, async move { b.mcp_call(c, p).await }).await
+        }
+    });
+    // What a program started through Croft prints and how it ends arrives as notifications. They
+    // are handled on the connection's own runtime, in the order they come, so output stays in order.
+    if let Spawner::Host(host) = &app.spawner {
+        let hub = host.hub();
+        s = s.notification("process.output", move |_ctx, p: Value| {
+            let hub = hub.clone();
+            async move { hub.output(&p) }
+        });
+        let hub = host.hub();
+        s = s.notification("process.exit", move |_ctx, p: Value| {
+            let hub = hub.clone();
+            async move { hub.exit(&p) }
+        });
+    }
+    s
 }
 
 fn paths(list: &[PathBuf]) -> Vec<String> {

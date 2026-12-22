@@ -9,13 +9,15 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
 
-use farmhand_core::profiles::{ConfigDir, apply_config_dir};
+use farmhand_core::process::ProcessSpec;
+use farmhand_core::profiles::ConfigDir;
+
+use crate::spawn::{Spawned, Spawner};
 
 #[derive(Default)]
 pub struct Logins {
-    children: HashMap<String, Child>,
+    children: HashMap<String, Spawned>,
 }
 
 /// How a login ended.
@@ -32,6 +34,7 @@ impl Logins {
     /// click must not open a second browser tab.
     pub fn start(
         &mut self,
+        spawner: &Spawner,
         profile_id: &str,
         claude: &Path,
         config: &ConfigDir,
@@ -40,33 +43,27 @@ impl Logins {
         if self.state(profile_id) == Some(Ended::Running) {
             return Ok(false);
         }
-        let mut cmd = Command::new(claude);
-        cmd.args(["auth", "login"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        apply_config_dir(&mut cmd, config);
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        self.children.insert(profile_id.to_owned(), cmd.spawn()?);
+        let mut process = ProcessSpec::new(claude, &["auth", "login"]).with_config_dir(config);
+        process.env.extend(env.iter().cloned());
+        self.children
+            .insert(profile_id.to_owned(), spawner.spawn(&process)?);
         Ok(true)
     }
 
     /// How the profile's login is doing; `None` when none was started.
     pub fn state(&mut self, profile_id: &str) -> Option<Ended> {
-        let child = self.children.get_mut(profile_id)?;
-        Some(match child.try_wait() {
-            Ok(None) => Ended::Running,
-            Ok(Some(status)) if status.success() => Ended::Success,
-            _ => Ended::Failed,
+        let child = self.children.get(profile_id)?;
+        Some(match child.control.try_wait() {
+            None => Ended::Running,
+            Some(Some(0)) => Ended::Success,
+            Some(_) => Ended::Failed,
         })
     }
 
     /// Stops a login (it timed out, or the profile was removed) and forgets it.
     pub fn stop(&mut self, profile_id: &str) {
-        if let Some(mut child) = self.children.remove(profile_id) {
-            let _ = child.kill();
+        if let Some(child) = self.children.remove(profile_id) {
+            child.control.kill();
             let _ = child.wait();
         }
     }
@@ -74,8 +71,8 @@ impl Logins {
 
 impl Drop for Logins {
     fn drop(&mut self) {
-        for (_, mut child) in self.children.drain() {
-            let _ = child.kill();
+        for (_, child) in self.children.drain() {
+            child.control.kill();
             let _ = child.wait();
         }
     }
