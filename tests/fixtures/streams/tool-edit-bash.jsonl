@@ -1,0 +1,7 @@
+{"type":"system","subtype":"init","cwd":"/work/demo","session_id":"00000000-0000-4000-8000-000000000001","model":"claude-haiku-5-5","permissionMode":"acceptEdits"}
+{"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"toolu_edit","name":"Edit","input":{"file_path":"/work/demo/src/main.rs","old_string":"a","new_string":"b"}}]},"session_id":"00000000-0000-4000-8000-000000000001"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_edit","content":"edited","is_error":false}]},"session_id":"00000000-0000-4000-8000-000000000001"}
+{"type":"assistant","message":{"id":"msg_2","role":"assistant","content":[{"type":"tool_use","id":"toolu_bash","name":"Bash","input":{"command":"echo hello-farmhand","description":"Print hello-farmhand"}}]},"session_id":"00000000-0000-4000-8000-000000000001"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_bash","content":"hello-farmhand","is_error":false}]},"session_id":"00000000-0000-4000-8000-000000000001"}
+{"type":"assistant","message":{"id":"msg_3","role":"assistant","content":[{"type":"text","text":"Done."}]},"session_id":"00000000-0000-4000-8000-000000000001"}
+{"type":"result","subtype":"success","is_error":false,"result":"Done.","session_id":"00000000-0000-4000-8000-000000000001","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":20}}

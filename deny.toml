@@ -1,0 +1,32 @@
+# Licence and source checks for Rust dependencies (`cargo deny check`), run in CI.
+# Allowed licences: AGENTS.md §6 (Apache-2.0, MIT, BSD, ISC, MPL-2.0).
+
+[graph]
+all-features = true
+
+[licenses]
+# Zlib is permissive and notice-free. It comes from `foldhash` (via `jsonschema`), which the Croft
+# manifest validator needs for the Farmhand manifest check. Allowed by the user, 2026-12-20.
+allow = ["Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0", "Zlib"]
+confidence-threshold = 0.9
+# The list is the policy, not an inventory: a licence nobody uses yet is fine.
+unused-allowed-license = "allow"
+
+# Unicode-3.0 covers the Unicode data tables in `unicode-ident`, which every proc-macro needs (here
+# through the Croft SDK's `tokio` macros). It is a permissive, notice-only licence; the exception is
+# for this crate only, as in Bloom. Ledger Ruling, 2026-12-19.
+exceptions = [{ crate = "unicode-ident", allow = ["Unicode-3.0"] }]
+
+[licenses.private]
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# Croft publishes plugin API v0 by git tag, not on crates.io, until 1.0.
+allow-git = ["https://github.com/srctool/croft"]

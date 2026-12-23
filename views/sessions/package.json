@@ -1,0 +1,17 @@
+{
+  "name": "@srctool/farmhand-sessions",
+  "version": "0.0.0",
+  "description": "Farmhand's sessions view",
+  "license": "MPL-2.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && node --test \"dist/**/*.test.js\""
+  },
+  "dependencies": {
+    "@srctool/farmhand-protocol": "workspace:*",
+    "@srctool/farmhand-shared": "workspace:*",
+    "@srctool/farmhand-sdk": "workspace:*"
+  }
+}

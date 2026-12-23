@@ -1,0 +1,16 @@
+[package]
+name = "farmhand-core"
+description = "Farmhand's domain logic: finding claude, the stream-json codec, the session store, profiles, outputs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Profiles are saved as JSON values; no derive macros (MIT OR Apache-2.0).
+serde_json = "1.0"

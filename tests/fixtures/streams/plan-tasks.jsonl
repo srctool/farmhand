@@ -1,0 +1,5 @@
+{"type":"system","subtype":"init","cwd":"/work/demo","session_id":"00000000-0000-4000-8000-000000000001","model":"claude-haiku-5-5","permissionMode":"plan"}
+{"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"toolu_todo","name":"TodoWrite","input":{"todos":[{"content":"Write the codec","status":"completed","activeForm":"Writing the codec"},{"content":"Test it","status":"in_progress","activeForm":"Testing it"}]}}]},"session_id":"00000000-0000-4000-8000-000000000001"}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_todo","content":"ok","is_error":false}]},"session_id":"00000000-0000-4000-8000-000000000001"}
+{"type":"assistant","message":{"id":"msg_2","role":"assistant","content":[{"type":"tool_use","id":"toolu_plan","name":"ExitPlanMode","input":{"plan":"1. Write the codec\n2. Test it"}}]},"session_id":"00000000-0000-4000-8000-000000000001"}
+{"type":"result","subtype":"success","is_error":false,"result":"plan ready","session_id":"00000000-0000-4000-8000-000000000001","stop_reason":"tool_use"}
