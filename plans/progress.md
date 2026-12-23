@@ -283,3 +283,8 @@ Ruling: manifest permissions in Croft v0.6.0 form — [permissions] moved into t
 - Ruling: the Rust crates follow the API version again (`v0.8.0`) instead of staying on `v0.1.0` — `on_initialized` does not exist in `v0.1.0`, and the crate's handshake is the contract; cost if wrong: a crate bump per Croft API release (the Contract rule: Croft first, Farmhand follows).
 - Ruling: `load` failing at `initialized` (no storage folder yet) is ignored; the first request tries again, as before — cost if wrong: the helper starts at the first request after a failed start.
 
+- 2026-12-23 M2-2 (#22): Outputs section in the session panel: written files, Graft's line counts, a click opens the diff in Graft (FR-18, AC-5 tested with a fake Graft). Review in Graft and Open file in Tend are not built (see `plans/M2.md`). Ready for PM.
+Ruling: line counts are the file's uncommitted changes (Graft `scm` `diff`, side `worktree`), asked by the panel view, not the changes made by this chat alone — Graft has no per-chat view and the sidecar needs no new method — cost if wrong: counts include the user's own edits to the same file.
+Ruling: only files inside the open project get counts and a link; a new file Git does not track shows `New` — Croft opens only addresses of open projects — cost if wrong: a chat pinned to another project lists its files without links.
+Ruling: at most 50 files are counted per load — one Graft call per file — cost if wrong: long chats show some rows without counts.
+- 2026-12-23 `milestone/m2` was fast-forwarded to `develop` (no commits of its own) before the remaining M2 tasks, on the user's "Start M2 now".

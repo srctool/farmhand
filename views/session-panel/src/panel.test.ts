@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Host } from "@srctool/farmhand-protocol";
 import { PanelController } from "./controller.js";
+import type { Graft } from "./graft.js";
 import { barPercent, render } from "./render.js";
 
 type Handler = (params: Record<string, unknown>) => unknown;
@@ -23,6 +24,7 @@ function fake(handlers: Record<string, Handler>): { host: Host; calls: [string, 
 }
 
 const base: Record<string, Handler> = {
+  "farmhand.chat.outputs": () => ({ files: [] }),
   "farmhand.chat.folders": () => ({ root: "/work/demo", added: ["/work/lib"] }),
   "farmhand.chat.context": () => ({ usedTokens: 40000, windowTokens: 200000, percent: 20 }),
   "farmhand.chat.connectors": () => ({
@@ -157,4 +159,66 @@ test("F5 an older chat's slow answer does not overwrite the newer chat's panel",
   await first;
   assert.match(render(c.state), /\/new/);
   assert.doesNotMatch(render(c.state), /\/old/);
+});
+
+const written: Record<string, Handler> = {
+  ...base,
+  "farmhand.chat.outputs": () => ({
+    files: [
+      { path: "/work/demo/src/a.ts", created: false, adds: null, dels: null },
+      { path: "/work/demo/new <1>.md", created: true, adds: null, dels: null },
+      { path: "/elsewhere/b.txt", created: false, adds: null, dels: null },
+    ],
+  }),
+};
+
+function graft(over: Partial<Graft> = {}): { g: Graft; opened: [string, string][] } {
+  const opened: [string, string][] = [];
+  const g: Graft = {
+    available: async () => true,
+    project: async () => ({ id: "p1", root: "/work/demo" }),
+    lines: async (_, file) => (file === "src/a.ts" ? { adds: 3, dels: 1 } : null),
+    openDiff: async (project, file) => {
+      opened.push([project, file]);
+      return true;
+    },
+    ...over,
+  };
+  return { g, opened };
+}
+
+test("FR-18 Outputs lists the written files with Graft's line counts, and New for a created one", async () => {
+  const c = new PanelController(fake(written).host, graft().g);
+  await c.show("c1");
+  const html = render(c.state);
+  assert.match(html, /data-path="src\/a.ts".*\+3.*−1/);
+  assert.match(html, /new &lt;1&gt;\.md<\/button><span class="chip">New/);
+  assert.match(html, /<span class="path">\/elsewhere\/b\.txt<\/span><\/li>/);
+});
+
+test("FR-18 AC-5 a click on a changed file asks Croft to open its diff in the open project", async () => {
+  const { g, opened } = graft();
+  const c = new PanelController(fake(written).host, g);
+  await c.show("c1");
+  await c.openDiff("src/a.ts");
+  assert.deepEqual(opened, [["p1", "src/a.ts"]]);
+  assert.equal(c.state.openError, null);
+});
+
+test("FR-18 without Graft the files are listed and nothing is clickable", async () => {
+  const c = new PanelController(fake(written).host, graft({ available: async () => false }).g);
+  await c.show("c1");
+  const html = render(c.state);
+  assert.match(html, /\/work\/demo\/src\/a\.ts/);
+  assert.doesNotMatch(html, /data-action="open-diff"/);
+});
+
+test("FR-18 a diff nothing can open is said, not thrown, and no files says so", async () => {
+  const c = new PanelController(fake(written).host, graft({ openDiff: async () => false }).g);
+  await c.show("c1");
+  await c.openDiff("src/a.ts");
+  assert.match(render(c.state), /Nothing could open that diff/);
+  const empty = new PanelController(fake(base).host, graft().g);
+  await empty.show("c1");
+  assert.match(render(empty.state), /No files changed yet/);
 });

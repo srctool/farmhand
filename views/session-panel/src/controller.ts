@@ -12,14 +12,38 @@ import {
   type Host,
   PanelMethods,
 } from "@srctool/farmhand-protocol";
+import type { Graft } from "./graft.js";
 
 /** One section loads on its own: a failure shows in that section only. */
 export type Section<T> =
   { status: "loading" } | { status: "ready"; value: T } | { status: "error"; message: string };
 
+/** A file the chat wrote (FR-18). */
+export interface OutputFile {
+  path: string;
+  created: boolean;
+  adds: number | null;
+  dels: number | null;
+  /** The path inside the open project when Graft can show it, else `null`. */
+  inProject: string | null;
+}
+
+/** The most files asked of Graft at once per load; the rest are listed without counts. */
+const COUNTED = 50;
+
+/** The path inside `root`, or `null` when the file is outside it. */
+function inside(root: string, path: string): string | null {
+  const clean = path.replaceAll("\\", "/");
+  const base = `${root.replaceAll("\\", "/").replace(/\/+$/, "")}/`;
+  return clean.startsWith(base) ? clean.slice(base.length) : null;
+}
+
 export interface PanelState {
   chatId: string | null;
   folders: Section<ChatFolders>;
+  outputs: Section<OutputFile[]>;
+  /** Why the last diff did not open. */
+  openError: string | null;
   context: Section<ChatContext>;
   connectors: Section<Connector[]>;
   /** Set while Compact runs, so it cannot be pressed twice. */
@@ -38,16 +62,22 @@ export class PanelController {
   state: PanelState = {
     chatId: null,
     folders: loading,
+    outputs: loading,
+    openError: null,
     context: loading,
     connectors: loading,
     compacting: false,
     folderError: null,
   };
+  private project: string | null = null;
   private listeners = new Set<(s: PanelState) => void>();
   /** Guards against an older, slower load overwriting the data of a newer chat. */
   private generation = 0;
 
-  constructor(private readonly host: Host) {}
+  constructor(
+    private readonly host: Host,
+    private readonly graft: Graft | null = null,
+  ) {}
 
   subscribe(l: (s: PanelState) => void): () => void {
     this.listeners.add(l);
@@ -65,6 +95,8 @@ export class PanelController {
     this.set({
       chatId,
       folders: loading,
+      outputs: loading,
+      openError: null,
       context: loading,
       connectors: loading,
       compacting: false,
@@ -93,6 +125,7 @@ export class PanelController {
       }
     };
     await Promise.all([
+      this.loadOutputs(chatId, gen),
       load<ChatFolders>(PanelMethods.folders, "folders", (r) => r),
       load<ChatContext>(PanelMethods.context, "context", (r) => r),
       load<Connector[]>(
@@ -101,6 +134,63 @@ export class PanelController {
         (r: ChatConnectors) => r.servers as never,
       ),
     ]);
+  }
+
+  /** FR-18: the list first, then Graft's line counts; without Graft it is just the list. */
+  private async loadOutputs(chatId: string, gen: number): Promise<void> {
+    let files: OutputFile[];
+    try {
+      const r = await this.host.call<{ files: { path: string; created: boolean }[] }>(
+        PanelMethods.outputs,
+        { chatId },
+      );
+      files = r.files.map((f) => ({
+        path: f.path,
+        created: f.created,
+        adds: null,
+        dels: null,
+        inProject: null,
+      }));
+    } catch (e) {
+      if (gen === this.generation) this.set({ outputs: { status: "error", message: message(e) } });
+      return;
+    }
+    if (gen !== this.generation) return;
+    this.set({ outputs: { status: "ready", value: files } });
+    const graft = this.graft;
+    if (!graft || files.length === 0) return;
+    try {
+      if (!(await graft.available())) return;
+      const project = await graft.project();
+      if (!project || gen !== this.generation) return;
+      this.project = project.id;
+      const counted = await Promise.all(
+        files.map(async (f, i) => {
+          const inProject = inside(project.root, f.path);
+          const lines =
+            inProject && i < COUNTED
+              ? await graft.lines(project.id, inProject).catch(() => null)
+              : null;
+          return { ...f, inProject, adds: lines?.adds ?? null, dels: lines?.dels ?? null };
+        }),
+      );
+      if (gen === this.generation) this.set({ outputs: { status: "ready", value: counted } });
+    } catch {
+      // Graft is a help, not a need: the plain list stays.
+    }
+  }
+
+  /** FR-18: a click on a changed file opens its diff in Graft. */
+  async openDiff(file: string): Promise<void> {
+    if (!this.graft || !this.project) return;
+    let opened = false;
+    try {
+      opened = await this.graft.openDiff(this.project, file);
+    } catch (e) {
+      this.set({ openError: message(e) });
+      return;
+    }
+    this.set({ openError: opened ? null : "Nothing could open that diff." });
   }
 
   /** FR-16: asks Claude Code to compact; the chat shows the result and the percent is reloaded. */
