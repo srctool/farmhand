@@ -5,6 +5,7 @@
 
 import type { Host } from "@srctool/farmhand-protocol";
 import { PanelController } from "./controller.js";
+import type { Graft } from "./graft.js";
 import { render } from "./render.js";
 
 export interface Callbacks {
@@ -14,8 +15,13 @@ export interface Callbacks {
   showLog(connector: string): void;
 }
 
-export function mount(el: HTMLElement, host: Host, callbacks: Callbacks): PanelController {
-  const controller = new PanelController(host);
+export function mount(
+  el: HTMLElement,
+  host: Host,
+  callbacks: Callbacks,
+  graft: Graft | null = null,
+): PanelController {
+  const controller = new PanelController(host, graft);
   controller.subscribe((s) => {
     el.innerHTML = render(s);
   });
@@ -28,6 +34,8 @@ export function mount(el: HTMLElement, host: Host, callbacks: Callbacks): PanelC
         return void controller.compact();
       case "add-folder":
         return void callbacks.pickFolder().then((f) => (f ? controller.addFolder(f) : undefined));
+      case "open-diff":
+        return void controller.openDiff(t?.dataset.path ?? "");
       case "show-log":
         return callbacks.showLog(t?.dataset.name ?? "");
     }
