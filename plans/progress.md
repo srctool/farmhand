@@ -290,3 +290,5 @@ Ruling: at most 50 files are counted per load — one Graft call per file — co
 - 2026-12-23 `milestone/m2` was fast-forwarded to `develop` (no commits of its own) before the remaining M2 tasks, on the user's "Start M2 now".
 - 2026-12-23 Croft v0.8.0 real-host smoke run with Farmhand staged from the #72 change: `croft: shell-ready`, `croft: view-ready srctool.farmhand`, exit 0. No chat was run.
 - 2026-12-24 M2-3 (#23), M2-4 (#24), M2-5 (#25): waiting by the user's decision; see `plans/M2.md`.
+- 2026-12-24 M2-5 (#25): Farmhand declares `scope = "window"` (FR-25). Modes (FR-26) wait on Croft. Ready for PM.
+Ruling: the manifest declares `window` before the Croft that honours it is released — the value is already in the 0.8 schema and older hosts treat it as `field` — cost if wrong: an older Croft rejects or mishandles the sprout.

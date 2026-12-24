@@ -6,6 +6,11 @@ api = "^0.8"
 license = "MPL-2.0"
 icon = "icon.svg"
 
+# One Farmhand per window: its chats keep running and stay visible when the window shows another field
+# (FR-25, FH-6, Croft ADR-62). A Croft that does not honour `window` yet treats it as `field`.
+[scope]
+state = "window"
+
 [updates]
 source = "github:srctool/farmhand"
 
