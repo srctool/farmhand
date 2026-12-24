@@ -15,6 +15,7 @@ import {
   type SlashCommand,
   type UserMessage,
 } from "@srctool/farmhand-protocol";
+import { type Graft, insideRoot } from "@srctool/farmhand-shared";
 import { closedFind, findMatches, step } from "./find.js";
 import { buildMessage } from "./prompt.js";
 import type { Blocker, ViewState } from "./render.js";
@@ -31,7 +32,11 @@ export interface Options {
   /** The command that signs a profile in, for F9. */
   signInCommand: string;
   title?: string;
+  graft?: Graft;
 }
+
+/** The tools whose row can show a diff. */
+const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
 interface RpcError {
   data?: { code?: string };
@@ -48,6 +53,8 @@ export class ChatController {
   state: ViewState;
   chatId: string | null = null;
   private listeners = new Set<(s: ViewState) => void>();
+  /** The open project, once Graft was found; `null` means no diffs here. */
+  private graftProject: Promise<{ id: string; root: string } | null> | null = null;
   private readonly o: Options;
   private knownPaths = new Set<string>();
   /** What the page should focus after the next paint: set by a command, taken by `mount`. */
@@ -153,7 +160,8 @@ export class ChatController {
           id: chatKey.sessionId,
         },
       );
-      this.set({ transcript: replay(got.events), loading: false });
+      this.set({ transcript: replay(got.events), loading: false, diffs: new Map() });
+      void this.markDiffs();
     } catch (e) {
       this.set({ loading: false, blocker: this.blockerFor(e) });
     }
@@ -244,6 +252,48 @@ export class ChatController {
   /** An event from the sidecar for this chat. */
   onEvent(e: ChatEvent): void {
     this.set({ transcript: apply(this.state.transcript, e) });
+    if (e.kind === "toolResult") void this.markDiffs();
+  }
+
+  /** FR-18: gives each finished edit row its counts and **Open diff**, when Graft is there. */
+  async markDiffs(): Promise<void> {
+    const graft = this.o.graft;
+    if (!graft) return;
+    const rows = this.state.transcript.entries.flatMap((e) => {
+      if (e.type !== "tool" || !EDIT_TOOLS.has(e.name) || !e.result?.ok) return [];
+      const input = e.input as { file_path?: unknown; notebook_path?: unknown } | null;
+      const path = input?.file_path ?? input?.notebook_path;
+      return typeof path === "string" && !this.state.diffs?.has(e.id) ? [{ id: e.id, path }] : [];
+    });
+    if (rows.length === 0) return;
+    try {
+      this.graftProject ??= graft.available().then((there) => (there ? graft.project() : null));
+      const project = await this.graftProject;
+      if (!project) return;
+      for (const row of rows) {
+        const file = insideRoot(project.root, row.path);
+        if (!file) continue;
+        const lines = await graft.lines(project.id, file).catch(() => null);
+        const diffs = new Map(this.state.diffs);
+        diffs.set(row.id, { file, adds: lines?.adds ?? null, dels: lines?.dels ?? null });
+        this.set({ diffs });
+      }
+    } catch {
+      // Graft is a help, not a need: the rows stay as they are.
+      this.graftProject = null;
+    }
+  }
+
+  async openDiff(id: string): Promise<void> {
+    const row = this.state.diffs?.get(id);
+    const project = await this.graftProject;
+    if (!row || !project || !this.o.graft) return;
+    try {
+      const opened = await this.o.graft.openDiff(project.id, row.file);
+      this.set({ diffError: opened ? null : "Nothing could open that diff." });
+    } catch (e) {
+      this.set({ diffError: (e as RpcError).message ?? "The diff could not be opened." });
+    }
   }
 
   onState(s: ChatStateEvent): void {

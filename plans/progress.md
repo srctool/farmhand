@@ -292,3 +292,5 @@ Ruling: at most 50 files are counted per load — one Graft call per file — co
 - 2026-12-24 M2-3 (#23), M2-4 (#24), M2-5 (#25): waiting by the user's decision; see `plans/M2.md`.
 - 2026-12-24 M2-5 (#25): Farmhand declares `scope = "window"` (FR-25). Modes (FR-26) wait on Croft. Ready for PM.
 Ruling: the manifest declares `window` before the Croft that honours it is released — the value is already in the 0.8 schema and older hosts treat it as `field` — cost if wrong: an older Croft rejects or mishandles the sprout.
+- 2026-12-24 M2-2 (#22): Review in Graft, and counts with Open diff on the chat's edit rows (FR-18, tested with a fake Graft). Ready for PM.
+Ruling: Review in Graft is shown before the Croft that carries it is released — the failure is shown in the panel and nothing else depends on it — cost if wrong: a button that fails on Croft 0.8.1.

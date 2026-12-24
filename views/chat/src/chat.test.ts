@@ -579,3 +579,45 @@ test("AC-13 a sign-in that does not finish says so and offers another try", asyn
   assert.match(html, /The sign-in did not finish/);
   assert.doesNotMatch(html, /sign-in-again"[^>]*disabled/);
 });
+
+function fakeGraft(there: boolean) {
+  const opened: [string, string][] = [];
+  return {
+    opened,
+    graft: {
+      available: async () => there,
+      project: async () => ({ id: "p1", root: "/p" }),
+      lines: async () => ({ adds: 2, dels: 1 }),
+      openDiff: async (project: string, file: string) => {
+        opened.push([project, file]);
+        return true;
+      },
+      openReview: async () => true,
+    },
+  };
+}
+
+const edit = (c: ChatController, id: string, path: string) => {
+  c.onEvent({ kind: "toolUse", id, name: "Edit", input: { file_path: path }, summary: path });
+  c.onEvent({ kind: "toolResult", id, ok: true, summary: "done", output: "" });
+};
+
+test("FR-18 an edit row shows Graft's counts and opens the file's diff", async () => {
+  const { graft, opened } = fakeGraft(true);
+  const c = new ChatController({ ...OPTS, host: fakeHost().host, graft });
+  edit(c, "t1", "/p/src/a.ts");
+  edit(c, "t2", "/elsewhere/b.ts");
+  await new Promise((r) => setImmediate(r));
+  const html = render(c.state);
+  assert.match(html, /class="adds">\+2<.*class="dels">−1<.*data-action="open-diff" data-id="t1"/);
+  assert.doesNotMatch(html, /data-action="open-diff" data-id="t2"/);
+  await c.openDiff("t1");
+  assert.deepEqual(opened, [["p1", "src/a.ts"]]);
+});
+
+test("FR-18 without Graft an edit row has no Open diff", async () => {
+  const c = new ChatController({ ...OPTS, host: fakeHost().host, graft: fakeGraft(false).graft });
+  edit(c, "t1", "/p/a.ts");
+  await new Promise((r) => setImmediate(r));
+  assert.doesNotMatch(render(c.state), /open-diff/);
+});

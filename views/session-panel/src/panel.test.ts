@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Host } from "@srctool/farmhand-protocol";
+import type { Graft } from "@srctool/farmhand-shared";
 import { PanelController } from "./controller.js";
-import type { Graft } from "./graft.js";
 import { barPercent, render } from "./render.js";
 
 type Handler = (params: Record<string, unknown>) => unknown;
@@ -175,6 +175,10 @@ const written: Record<string, Handler> = {
 function graft(over: Partial<Graft> = {}): { g: Graft; opened: [string, string][] } {
   const opened: [string, string][] = [];
   const g: Graft = {
+    openReview: async (project, files) => {
+      opened.push([project, files.join(",")]);
+      return true;
+    },
     available: async () => true,
     project: async () => ({ id: "p1", root: "/work/demo" }),
     lines: async (_, file) => (file === "src/a.ts" ? { adds: 3, dels: 1 } : null),
@@ -221,4 +225,13 @@ test("FR-18 a diff nothing can open is said, not thrown, and no files says so", 
   const empty = new PanelController(fake(base).host, graft().g);
   await empty.show("c1");
   assert.match(render(empty.state), /No files changed yet/);
+});
+
+test("FR-18 Review in Graft hands over every file of the open project at once", async () => {
+  const { g, opened } = graft();
+  const c = new PanelController(fake(written).host, g);
+  await c.show("c1");
+  assert.match(render(c.state), /data-action="review-all"/);
+  await c.reviewAll();
+  assert.deepEqual(opened, [["p1", "src/a.ts,new <1>.md"]]);
 });

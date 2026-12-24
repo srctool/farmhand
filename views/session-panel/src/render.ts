@@ -61,8 +61,10 @@ function outputs(s: PanelState): string {
       })
       .join("");
     return `<ul>${rows}</ul>${
-      s.openError ? `<p class="error" role="alert">${escapeHtml(s.openError)}</p>` : ""
-    }`;
+      files.some((f) => f.inProject)
+        ? `<button data-action="review-all">Review in Graft</button>`
+        : ""
+    }${s.openError ? `<p class="error" role="alert">${escapeHtml(s.openError)}</p>` : ""}`;
   })}</section>`;
 }
 

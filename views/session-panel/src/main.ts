@@ -4,8 +4,7 @@
 /** The session panel page: connects to Croft, then shows the panel for the running chat. */
 
 import { connectView } from "@srctool/farmhand-sdk";
-import { applyTheme, hostFrom, subscribe } from "@srctool/farmhand-shared";
-import { graftFrom } from "./graft.js";
+import { applyTheme, graftFrom, hostFrom, subscribe } from "@srctool/farmhand-shared";
 import { mount } from "./mount.js";
 
 // The host sends `initialize` when the frame has loaded, and a module that is still waiting at its top
