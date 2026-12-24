@@ -17,6 +17,13 @@ export type Blocker =
   | { code: typeof ErrorCodes.signedOut; profile: string; command: string }
   | { code: typeof ErrorCodes.profileFolderMissing; folder: string };
 
+export interface RowDiff {
+  /** The path inside the open project. */
+  file: string;
+  adds: number | null;
+  dels: number | null;
+}
+
 export interface ViewState {
   title: string;
   run: RunState | "none";
@@ -30,6 +37,10 @@ export interface ViewState {
   /** Tool results shown in full. */
   showAll: ReadonlySet<string>;
   draft: string;
+  /** Edit rows whose file Graft can show (FR-18), by tool-use id. */
+  diffs?: Map<string, RowDiff>;
+  /** Why the last diff did not open. */
+  diffError?: string | null;
   /** What the chat is pinned to (FR-27), shown on its tab. */
   pin?: { profile: string; folder: string };
   find: FindState;
@@ -153,6 +164,16 @@ function entry(e: Entry, s: ViewState): string {
   }
 }
 
+function rowDiff(id: string, s: ViewState): string {
+  const d = s.diffs?.get(id);
+  if (!d) return "";
+  const counts =
+    d.adds === null || d.dels === null
+      ? ""
+      : `<span class="adds">+${d.adds}</span> <span class="dels">−${d.dels}</span> `;
+  return `${counts}<button data-action="open-diff" data-id="${escapeHtml(id)}">Open diff</button>`;
+}
+
 function tool(e: Entry & { type: "tool" }, s: ViewState): string {
   const open = s.expanded.has(e.id);
   const status = e.result === null ? "running" : e.result.ok ? "ok" : "failed";
@@ -162,7 +183,7 @@ function tool(e: Entry & { type: "tool" }, s: ViewState): string {
     e.name === "tend_run"
       ? `<button data-action="open-tend" data-id="${escapeHtml(e.id)}">Open in Tend</button>`
       : ""
-  }</div>`;
+  }${rowDiff(e.id, s)}</div>`;
   if (!open) return row;
   const out = e.result?.output ?? "";
   const full = s.showAll.has(e.id) || out.length <= OUTPUT_LIMIT;
@@ -176,6 +197,9 @@ function permission(e: Entry & { type: "permission" }): string {
 }
 
 function promptBox(s: ViewState, blocked: boolean): string {
+  const diffError = s.diffError
+    ? `<p class="error" role="alert">${escapeHtml(s.diffError)}</p>`
+    : "";
   const running = s.run === "running" || s.run === "starting" || s.run === "waiting";
   const files = s.attachments ?? [];
   const chips = files.length
@@ -199,7 +223,7 @@ function promptBox(s: ViewState, blocked: boolean): string {
         )
         .join("")}</ul>`
     : "";
-  return `<footer>${menu}${error}${chips}<textarea aria-label="Message" rows="2" ${blocked ? "disabled" : ""}>${escapeHtml(s.draft)}</textarea>${
+  return `<footer>${diffError}${menu}${error}${chips}<textarea aria-label="Message" rows="2" ${blocked ? "disabled" : ""}>${escapeHtml(s.draft)}</textarea>${
     running
       ? '<button data-action="stop" aria-label="Stop">Stop</button>'
       : `<button data-action="send" class="primary" ${blocked || (!s.draft.trim() && files.length === 0) ? "disabled" : ""}>Send</button>`

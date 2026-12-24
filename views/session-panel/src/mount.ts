@@ -4,8 +4,8 @@
 /** Puts the session panel on a page: repaints on state changes and turns clicks into controller calls. */
 
 import type { Host } from "@srctool/farmhand-protocol";
+import type { Graft } from "@srctool/farmhand-shared";
 import { PanelController } from "./controller.js";
-import type { Graft } from "./graft.js";
 import { render } from "./render.js";
 
 export interface Callbacks {
@@ -36,6 +36,8 @@ export function mount(
         return void callbacks.pickFolder().then((f) => (f ? controller.addFolder(f) : undefined));
       case "open-diff":
         return void controller.openDiff(t?.dataset.path ?? "");
+      case "review-all":
+        return void controller.reviewAll();
       case "show-log":
         return callbacks.showLog(t?.dataset.name ?? "");
     }

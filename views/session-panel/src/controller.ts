@@ -12,7 +12,7 @@ import {
   type Host,
   PanelMethods,
 } from "@srctool/farmhand-protocol";
-import type { Graft } from "./graft.js";
+import { type Graft, insideRoot } from "@srctool/farmhand-shared";
 
 /** One section loads on its own: a failure shows in that section only. */
 export type Section<T> =
@@ -30,13 +30,6 @@ export interface OutputFile {
 
 /** The most files asked of Graft at once per load; the rest are listed without counts. */
 const COUNTED = 50;
-
-/** The path inside `root`, or `null` when the file is outside it. */
-function inside(root: string, path: string): string | null {
-  const clean = path.replaceAll("\\", "/");
-  const base = `${root.replaceAll("\\", "/").replace(/\/+$/, "")}/`;
-  return clean.startsWith(base) ? clean.slice(base.length) : null;
-}
 
 export interface PanelState {
   chatId: string | null;
@@ -166,7 +159,7 @@ export class PanelController {
       this.project = project.id;
       const counted = await Promise.all(
         files.map(async (f, i) => {
-          const inProject = inside(project.root, f.path);
+          const inProject = insideRoot(project.root, f.path);
           const lines =
             inProject && i < COUNTED
               ? await graft.lines(project.id, inProject).catch(() => null)
@@ -177,6 +170,20 @@ export class PanelController {
       if (gen === this.generation) this.set({ outputs: { status: "ready", value: counted } });
     } catch {
       // Graft is a help, not a need: the plain list stays.
+    }
+  }
+
+  /** FR-18 "Review in Graft": every listed file of the open project, at once. */
+  async reviewAll(): Promise<void> {
+    const list = this.state.outputs;
+    if (!this.graft || !this.project || list.status !== "ready") return;
+    const files = list.value.flatMap((f) => (f.inProject ? [f.inProject] : []));
+    if (files.length === 0) return;
+    try {
+      const opened = await this.graft.openReview(this.project, files);
+      this.set({ openError: opened ? null : "Nothing could open the review." });
+    } catch (e) {
+      this.set({ openError: message(e) });
     }
   }
 

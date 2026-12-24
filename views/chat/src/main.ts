@@ -11,7 +11,7 @@ import {
   type ProfilesList,
 } from "@srctool/farmhand-protocol";
 import { connectView } from "@srctool/farmhand-sdk";
-import { applyTheme, hostFrom, projectRoot, subscribe } from "@srctool/farmhand-shared";
+import { applyTheme, graftFrom, hostFrom, projectRoot, subscribe } from "@srctool/farmhand-shared";
 import { mount } from "./mount.js";
 
 // The host sends `initialize` when the frame has loaded, and a module that is still waiting at its top
@@ -39,6 +39,7 @@ async function main(app: HTMLElement): Promise<void> {
       {
         host,
         root,
+        graft: graftFrom(croft),
         profileId: profile?.id ?? current,
         profileName: profile?.name ?? "Default",
         signInCommand: profile?.folder ? `CLAUDE_CONFIG_DIR=${profile.folder} claude` : "claude",

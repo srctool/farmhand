@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Farmhand contributors
 
 /**
- * What the panel asks of Graft (FR-18), always through Croft: `providers.call` on the `scm` interface
+ * What the views ask of Graft (FR-18), always through Croft: `providers.call` on the `scm` interface
  * for line counts, and `openers.open` for the diff. Farmhand never calls Graft itself (Croft ADR-49).
  */
 
-import { type Peer, pathOfUri } from "@srctool/farmhand-shared";
+import { type Peer, pathOfUri } from "./croft.js";
 
 export interface Lines {
   adds: number;
@@ -21,6 +21,15 @@ export interface Graft {
   lines(projectId: string, file: string): Promise<Lines | null>;
   /** Asks Croft to open the file's diff; `false` when nothing opened it. */
   openDiff(projectId: string, file: string): Promise<boolean>;
+  /** Asks Croft to open all these files for review; `false` when nothing opened them. */
+  openReview(projectId: string, files: readonly string[]): Promise<boolean>;
+}
+
+/** The path inside `root`, or `null` when the file is outside it. */
+export function insideRoot(root: string, path: string): string | null {
+  const clean = path.replaceAll("\\", "/");
+  const base = `${root.replaceAll("\\", "/").replace(/\/+$/, "")}/`;
+  return clean.startsWith(base) ? clean.slice(base.length) : null;
 }
 
 interface Diff {
@@ -66,6 +75,16 @@ export function graftFrom(peer: Peer): Graft {
       // Croft reads the path as it is written, so it is not percent-encoded.
       const r = (await peer.request("openers.open", {
         uri: `croft://local/${projectId}/${file}`,
+        preferSprout: "srctool.graft",
+      })) as { opened: boolean };
+      return r.opened;
+    },
+    async openReview(projectId, files) {
+      // Graft's own form (its S1-17): one address, the files in the query. Croft needs
+      // srctool/croft#253 to hand it over; an older one answers that there is no such file.
+      const query = new URLSearchParams(files.map((f) => ["review", f]));
+      const r = (await peer.request("openers.open", {
+        uri: `croft://local/${projectId}/?${query}`,
         preferSprout: "srctool.graft",
       })) as { opened: boolean };
       return r.opened;

@@ -129,6 +129,8 @@ export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): 
         const code = t?.parentElement?.querySelector("code")?.textContent;
         return code ? callbacks.copy(code) : undefined;
       }
+      case "open-diff":
+        return void controller.openDiff(id);
       case "open-tend":
         return callbacks.openTend(id);
     }
