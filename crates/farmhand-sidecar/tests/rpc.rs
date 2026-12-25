@@ -2634,7 +2634,8 @@ async fn fr_26_the_draft_one_view_saves_is_what_the_next_view_reads() {
         "signInCommand": "claude",
         "root": "/p",
         "text": "half a thought",
-        "attachments": [{"kind": "file", "path": "src/a.ts"}]
+        "attachments": [{"kind": "file", "path": "src/a.ts"}],
+        "surface": "workbench", "scroll": 0
     });
     host.request("farmhand.chat.draft", json!({"save": draft}))
         .await
@@ -2770,4 +2771,78 @@ async fn fr_23_the_tend_settings_are_saved() {
         .expect("read");
     assert_eq!(settings, json!({"runInTend": false, "mirror": true}));
     let _ = std::fs::remove_dir_all(&storage);
+}
+
+fn mode_events(host: &Host) -> Vec<Value> {
+    host.published
+        .iter()
+        .filter(|(t, _)| t == "srctool.farmhand.mode.changed")
+        .map(|(_, v)| v.clone())
+        .collect()
+}
+
+/// FR-26: which surface is in use is recorded, and each change is told to the views once.
+#[tokio::test]
+async fn fr_26_the_mode_a_view_reports_is_published_on_change_only() {
+    let mut host = ready("simple-reply", &[]).await;
+    for mode in ["workbench", "companion", "companion", "workbench"] {
+        host.request("farmhand.mode.set", json!({"mode": mode}))
+            .await
+            .outcome
+            .expect("set");
+    }
+    assert_eq!(
+        mode_events(&host),
+        [json!({"mode": "companion"}), json!({"mode": "workbench"})]
+    );
+    let wrong = host
+        .request("farmhand.mode.set", json!({"mode": "sideways"}))
+        .await;
+    assert!(wrong.outcome.is_err());
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+/// FR-26: ⌥⌘I reaches both views, so it says which one has to act: the surface in use.
+#[tokio::test]
+async fn fr_26_the_switch_command_names_the_surface_in_use() {
+    let mut host = ready("simple-reply", &[]).await;
+    for mode in ["workbench", "companion"] {
+        host.request("farmhand.mode.set", json!({"mode": mode}))
+            .await
+            .outcome
+            .expect("set");
+        host.published.clear();
+        host.request("commands.execute", json!({"id": "farmhand.switchMode"}))
+            .await
+            .outcome
+            .expect("run");
+        let sent = host.until(|t, _| t == "srctool.farmhand.command").await;
+        assert_eq!(
+            sent,
+            json!({"id": "farmhand.switchMode", "args": {"from": mode}})
+        );
+    }
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+/// FR-26: the draft also says which surface wrote it and how far the chat was scrolled.
+#[tokio::test]
+async fn fr_26_the_draft_keeps_its_surface_and_scroll_position() {
+    let mut host = ready("simple-reply", &[]).await;
+    let draft = json!({
+        "chatId": null, "sessionId": null, "profileId": "personal", "profileName": "Default",
+        "signInCommand": "claude", "root": "/p", "text": "x", "attachments": [],
+        "surface": "companion", "scroll": 420
+    });
+    host.request("farmhand.chat.draft", json!({"save": draft}))
+        .await
+        .outcome
+        .expect("save");
+    let read = host
+        .request("farmhand.chat.draft", json!({}))
+        .await
+        .outcome
+        .expect("read");
+    assert_eq!(read, json!({"draft": draft}));
+    let _ = std::fs::remove_dir_all(&host.storage);
 }

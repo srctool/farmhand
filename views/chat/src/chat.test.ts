@@ -781,3 +781,100 @@ test("FR-24 a reply to the chat left behind does not take over the new one", asy
   await sending;
   assert.equal(c.chatId, null);
 });
+
+/** A sidecar that keeps one draft, as the real one does, and a list of running chats. */
+function modeHost() {
+  let draft: unknown = null;
+  const calls: string[] = [];
+  const host: ChatHost = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      calls.push(method);
+      if (method === "farmhand.chat.draft") {
+        const save = (params as { save?: unknown }).save;
+        if (!save) return { draft } as T;
+        draft = save;
+        return {} as T;
+      }
+      if (method === "farmhand.chat.start") return { chatId: "chat-1", sessionId: "s1" } as T;
+      if (method === "farmhand.sessions.get") return { events: [], total: 0 } as T;
+      if (method === "farmhand.chat.running")
+        return { chats: [{ chatId: "chat-1", sessionId: "s1", state: "running" }] } as T;
+      if (method === "farmhand.sessions.list")
+        return { sessions: [{ id: "s1", title: "Fix <it>" }], cursor: null } as T;
+      return {} as T;
+    },
+  };
+  return { host, calls };
+}
+const modes = (log: string[]) => ({
+  show: async () => void log.push("show"),
+  hide: async () => void log.push("hide"),
+});
+
+test("FR-26 AC-9 the chat, draft and scroll go to the companion and come back", async () => {
+  const { host } = modeHost();
+  const log: string[] = [];
+  const bench = new ChatController({ host, ...OPTS, surface: "workbench", modes: modes(log) });
+  bench.setDraft("go");
+  await bench.send();
+  bench.setDraft("half a thought");
+  bench.scroll = () => 420;
+  await bench.switchMode();
+  assert.deepEqual(log, ["show"]);
+
+  const side = new ChatController({ host, ...OPTS, surface: "companion", modes: modes(log) });
+  await side.takeOver();
+  assert.equal(side.chatId, "chat-1");
+  assert.equal(side.state.draft, "half a thought");
+  assert.equal(side.state.run, "running");
+  assert.equal(side.scrollRequest, 420);
+  side.setDraft("finished");
+  await side.switchMode();
+  assert.deepEqual(log, ["show", "hide"]);
+
+  await bench.takeOver();
+  assert.equal(bench.state.draft, "finished");
+  assert.equal(bench.chatId, "chat-1");
+});
+
+test("FR-26 a view does not take over its own draft", async () => {
+  const { host } = modeHost();
+  const c = new ChatController({ host, ...OPTS, surface: "workbench", modes: modes([]) });
+  c.setDraft("mine");
+  await c.switchMode();
+  c.setDraft("newer");
+  await c.takeOver();
+  assert.equal(c.state.draft, "newer");
+});
+
+test("FR-26 a Croft that cannot show the companion says so, and the chat stays", async () => {
+  const { host } = modeHost();
+  const c = new ChatController({
+    host,
+    ...OPTS,
+    surface: "workbench",
+    modes: {
+      show: async () => {
+        throw new Error("not served");
+      },
+      hide: async () => undefined,
+    },
+  });
+  await c.switchMode();
+  assert.match(render(c.state), /role="alert">This Croft can&#39;t show the companion/);
+});
+
+test("FR-26 the companion has a chat picker and the way back; the workbench only the button", async () => {
+  const { host } = modeHost();
+  const side = new ChatController({ host, ...OPTS, surface: "companion", modes: modes([]) });
+  await side.loadChats();
+  await side.open({ sessionId: "s1" });
+  const html = render(side.state);
+  assert.match(html, /<select data-pick[^>]*><option value="">New chat<\/option>/);
+  assert.match(html, /<option value="s1" selected>Fix &lt;it&gt;<\/option>/);
+  assert.match(html, /data-action="switch-mode">Open workbench</);
+  const bench = new ChatController({ host, ...OPTS, surface: "workbench", modes: modes([]) });
+  const page = render(bench.state);
+  assert.doesNotMatch(page, /data-pick/);
+  assert.match(page, /data-action="switch-mode">Move to companion</);
+});

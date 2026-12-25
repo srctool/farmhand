@@ -1,0 +1,24 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<!-- Copyright (C) 2026 Farmhand contributors -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Farmhand</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font: 13px system-ui, sans-serif;
+        color: var(--camo-color-on-surface, CanvasText);
+        background: var(--camo-color-surface, Canvas);
+      }
+      body { margin: 0; height: 100vh; }
+      #app { height: 100%; }
+    </style>
+  </head>
+  <body data-surface="companion">
+    <div id="app"></div>
+    <script type="module" src="main.js"></script>
+  </body>
+</html>

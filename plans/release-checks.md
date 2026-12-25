@@ -11,3 +11,10 @@ Each needs a real Croft, a real Claude Code or another operating system, which C
 - [ ] ⌘N and the **New chat** button start an empty chat with the profile shown.
 - [ ] Farmhand › Resume a Chat… lists this project's chats and opens the one picked.
 - [ ] After switching profile, New chat and a click in the list use that profile.
+
+## The two modes
+- [ ] **Move to companion** (button or ⌥⌘I) shows the chat beside Farmhand with the same transcript, draft, scroll position and run state (AC-9).
+- [ ] With the companion's keep-open set in the rail, it stays beside Tend, and a run started before keeps streaming there.
+- [ ] **Open workbench** in the companion closes it; pick Farmhand in the dock and it has the companion's draft and chat.
+- [ ] The companion's menu at the top lists this project's chats, and **New chat** starts one.
+- [ ] Switch to another field while a chat is open in each mode: each field keeps its own chat (AC-8).

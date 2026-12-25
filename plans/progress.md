@@ -308,3 +308,8 @@ Ruling: the `tend_run` row shows "In Tend" instead of an "Open in Tend" button �
 - 2026-12-26 Menu commands fixed (FR-24): New Chat did nothing; Resume a Chat… needs a pick; a resumed chat used the wrong profile after a switch.
 
 Ruling: "Show or Hide the Session Panel" (⇧⌘I) is removed from the manifest — a sprout can only close its own side area, not the area the panel is in, so the command did nothing — cost if wrong: add it back with a Croft method.
+- 2026-12-26 Workbench and companion modes built (FR-26): same chat, draft and scroll in both; ⌥⌘I and a button switch.
+
+Ruling: the view, not the sidecar, calls `companions.show`/`hide` — Croft keeps a companion with the project the calling view is in — cost if wrong: move the call to `mode.set`.
+Ruling: moving to the companion leaves it beside Farmhand, and keeping it beside another sprout is the rail's keep-open — no plugin API does either (srctool/croft#314) — cost if wrong: add the call when Croft has it.
+Ruling: **Open workbench** only closes the companion, and the user picks Farmhand in the dock — same missing API — cost if wrong: same.

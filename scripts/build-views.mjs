@@ -9,11 +9,18 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-for (const view of ["chat", "sessions", "session-panel"]) {
+// [page, the package it is built from, its HTML]: the companion is the chat view in a second page.
+const pages = [
+  ["chat", "chat", "index.html"],
+  ["companion", "chat", "companion.html"],
+  ["sessions", "sessions", "index.html"],
+  ["session-panel", "session-panel", "index.html"],
+];
+for (const [view, pkg, html] of pages) {
   const out = join(root, "dist", "views", view);
   mkdirSync(out, { recursive: true });
   await build({
-    entryPoints: [join(root, "views", view, "src", "main.ts")],
+    entryPoints: [join(root, "views", pkg, "src", "main.ts")],
     outfile: join(out, "main.js"),
     bundle: true,
     format: "esm",
@@ -23,5 +30,5 @@ for (const view of ["chat", "sessions", "session-panel"]) {
     sourcemap: false,
     logLevel: "warning",
   });
-  copyFileSync(join(root, "views", view, "index.html"), join(out, "index.html"));
+  copyFileSync(join(root, "views", pkg, html), join(out, "index.html"));
 }

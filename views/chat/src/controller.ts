@@ -11,12 +11,14 @@ import {
   type CommandId,
   DRAFT_METHOD,
   ErrorCodes,
+  MODE_METHOD,
   type PermissionAnswer,
   type ProfileStatusEvent,
   type ProfilesList,
   type RunState,
   type SessionsList,
   type SlashCommand,
+  type Surface,
   type UserMessage,
 } from "@srctool/farmhand-protocol";
 import { type Graft, insideRoot } from "@srctool/farmhand-shared";
@@ -39,6 +41,10 @@ export interface Options {
   graft?: Graft;
   /** How long typing settles before the draft is kept, in ms. */
   draftDelay?: number;
+  /** Which of the two surfaces this view is (FR-26). */
+  surface?: Surface;
+  /** Croft's `companions.show` and `companions.hide` for the companion. */
+  modes?: { show(): Promise<unknown>; hide(): Promise<unknown> };
 }
 
 /** The tools whose row can show a diff. */
@@ -70,7 +76,12 @@ export class ChatController {
   state: ViewState;
   chatId: string | null = null;
   /** The Claude Code session of this chat; with no `chatId` yet, the one a message resumes. */
-  private sessionId: string | null = null;
+  private get sessionId(): string | null {
+    return this.state.current ?? null;
+  }
+  private set sessionId(id: string | null) {
+    if (id !== this.sessionId) this.set({ current: id });
+  }
   private keeping: ReturnType<typeof setTimeout> | null = null;
   /** Counts chats shown here, so an answer for one that was left does not take over the next. */
   private generation = 0;
@@ -83,6 +94,10 @@ export class ChatController {
   private knownPaths = new Set<string>();
   /** What the page should focus after the next paint: set by a command, taken by `mount`. */
   focusRequest: "prompt" | "find" | null = null;
+  /** Where the page should scroll after the next paint: set on taking over, taken by `mount`. */
+  scrollRequest: number | null = null;
+  /** How far the page is scrolled now; `mount` sets it. */
+  scroll: () => number = () => 0;
   /** The message last sent, kept so a turn that failed for want of a sign-in can be sent again. */
   private lastMessage: UserMessage | null = null;
   /** Set while the chat is paused for a sign-in: the next sign-in sends `lastMessage` again. */
@@ -105,6 +120,10 @@ export class ChatController {
       attachments: [],
       commands: [],
       attachError: null,
+      ...(o.surface ? { surface: o.surface } : {}),
+      chats: [],
+      current: null,
+      modeError: null,
     };
   }
 
@@ -122,40 +141,108 @@ export class ChatController {
   /** FR-26: gives the sidecar what the other mode's view needs to carry on. */
   private keepDraft(): void {
     if (this.keeping) clearTimeout(this.keeping);
-    this.keeping = setTimeout(() => {
-      this.keeping = null;
-      const save: ChatDraft = {
-        chatId: this.chatId,
-        sessionId: this.sessionId,
-        profileId: this.o.profileId,
-        profileName: this.o.profileName,
-        signInCommand: this.o.signInCommand,
-        root: this.o.root,
-        text: this.state.draft,
-        attachments: this.state.attachments ?? [],
-      };
-      // Only the handover depends on it: a failed save must not disturb the chat.
-      void this.o.host.call(DRAFT_METHOD, { save }).catch(() => undefined);
-    }, this.o.draftDelay ?? 300);
+    this.keeping = setTimeout(() => void this.saveDraft(), this.o.draftDelay ?? 300);
+  }
+
+  private async saveDraft(): Promise<void> {
+    if (this.keeping) clearTimeout(this.keeping);
+    this.keeping = null;
+    const save: ChatDraft = {
+      chatId: this.chatId,
+      sessionId: this.sessionId,
+      profileId: this.o.profileId,
+      profileName: this.o.profileName,
+      signInCommand: this.o.signInCommand,
+      root: this.o.root,
+      text: this.state.draft,
+      attachments: this.state.attachments ?? [],
+      surface: this.o.surface ?? "workbench",
+      scroll: Math.max(0, Math.round(this.scroll())),
+    };
+    // Only the handover depends on it: a failed save must not disturb the chat.
+    await this.o.host.call(DRAFT_METHOD, { save }).catch(() => undefined);
+  }
+
+  private async keptDraft(): Promise<ChatDraft | null> {
+    try {
+      return (await this.o.host.call<{ draft: ChatDraft | null }>(DRAFT_METHOD, {})).draft;
+    } catch {
+      return null;
+    }
   }
 
   /** FR-26: a new view starts where the last one stopped, unless the user was faster. */
   async takeDraft(): Promise<void> {
-    let kept: ChatDraft | null;
-    try {
-      kept = (await this.o.host.call<{ draft: ChatDraft | null }>(DRAFT_METHOD, {})).draft;
-    } catch {
-      return;
-    }
+    const kept = await this.keptDraft();
     if (!kept || this.chatId || this.sessionId || this.state.draft) return;
     if (!kept.sessionId && !kept.text && kept.attachments.length === 0) return;
+    await this.adopt(kept);
+  }
+
+  /** FR-26: this view is in use again, so it carries on from the other one, if that one moved on. */
+  async takeOver(): Promise<void> {
+    const kept = await this.keptDraft();
+    if (!kept || kept.surface === (this.o.surface ?? "workbench")) return;
+    await this.adopt(kept);
+  }
+
+  private async adopt(kept: ChatDraft): Promise<void> {
     // A chat is pinned to its profile and folder, whatever this view was opened with.
     const { profileId, profileName, signInCommand, root } = kept;
     this.o = { ...this.o, profileId, profileName, signInCommand, root };
-    this.set({ pin: { profile: profileName, folder: root } });
-    if (kept.sessionId) await this.open({ sessionId: kept.sessionId });
+    if (!kept.sessionId) this.reset();
+    else if (kept.sessionId !== this.sessionId) await this.open({ sessionId: kept.sessionId });
     this.chatId = kept.chatId;
-    this.set({ draft: kept.text, attachments: kept.attachments });
+    this.scrollRequest = kept.scroll;
+    this.set({
+      pin: { profile: profileName, folder: root },
+      draft: kept.text,
+      attachments: kept.attachments,
+    });
+    await this.readRunState();
+  }
+
+  /** A chat taken over while Claude Code works has no state event yet: the sidecar says. */
+  private async readRunState(): Promise<void> {
+    if (!this.chatId) return;
+    try {
+      const { chats } = await this.o.host.call<{ chats: { chatId: string; state: RunState }[] }>(
+        "farmhand.chat.running",
+        {},
+      );
+      const mine = chats.find((c) => c.chatId === this.chatId);
+      if (mine) this.set({ run: mine.state });
+    } catch {
+      // The next state event says it.
+    }
+  }
+
+  /** FR-26: the button and ⌥⌘I. The draft goes first, so the other view finds it. */
+  async switchMode(): Promise<void> {
+    const modes = this.o.modes;
+    if (!modes) return;
+    await this.saveDraft();
+    const toCompanion = this.o.surface !== "companion";
+    try {
+      await (toCompanion ? modes.show() : modes.hide());
+      this.set({ modeError: null });
+      await this.o.host.call(MODE_METHOD, { mode: toCompanion ? "companion" : "workbench" });
+    } catch {
+      this.set({ modeError: "This Croft can't show the companion yet. Update Croft." });
+    }
+  }
+
+  /** The companion's chat picker: this project's chats of the chat's profile. */
+  async loadChats(): Promise<void> {
+    try {
+      const { sessions } = await this.o.host.call<SessionsList>("farmhand.sessions.list", {
+        root: this.o.root,
+        profileId: this.o.profileId,
+      });
+      this.set({ chats: sessions.map((s) => ({ id: s.id, label: s.title })) });
+    } catch {
+      // The picker keeps what it had; "New chat" always works.
+    }
   }
 
   setDraft(draft: string): void {

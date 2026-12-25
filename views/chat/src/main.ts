@@ -7,8 +7,10 @@ import {
   type ChatEvent,
   type ChatStateEvent,
   isCommandId,
+  MODE_METHOD,
   type ProfileStatusEvent,
   type ProfilesList,
+  type Surface,
 } from "@srctool/farmhand-protocol";
 import { connectView } from "@srctool/farmhand-sdk";
 import { applyTheme, graftFrom, hostFrom, projectRoot, subscribe } from "@srctool/farmhand-shared";
@@ -19,6 +21,9 @@ import { mount } from "./mount.js";
 // level holds the load event back: so the page connects at once and does its waiting in `main`.
 const croft = connectView();
 const el = document.getElementById("app");
+// The same page serves both surfaces; the companion's HTML says which it is (FR-26).
+const surface: Surface =
+  document.body.dataset["surface"] === "companion" ? "companion" : "workbench";
 
 async function main(app: HTMLElement): Promise<void> {
   const init = await croft.ready;
@@ -41,6 +46,11 @@ async function main(app: HTMLElement): Promise<void> {
         host,
         root,
         graft: graftFrom(croft),
+        surface,
+        modes: {
+          show: () => croft.request("companions.show", { viewId: "chat" }),
+          hide: () => croft.request("companions.hide", { viewId: "chat" }),
+        },
         profileId: profile?.id ?? current,
         profileName: profile?.name ?? "Default",
         signInCommand: signInCommandFor(profile?.folder),
@@ -58,20 +68,28 @@ async function main(app: HTMLElement): Promise<void> {
     };
     await subscribe(
       croft,
-      ["chat.event", "chat.state", "profile.status", "command"],
+      ["chat.event", "chat.state", "profile.status", "command", "mode.changed"],
       (name, payload) => {
         if (name === "chat.event") {
           const p = payload as { chatId: string; event: ChatEvent };
           if (p.chatId === controller.chatId) controller.onEvent(p.event);
-        } else if (name === "chat.state") controller.onState(payload as ChatStateEvent);
-        else if (name === "profile.status")
+        } else if (name === "chat.state") {
+          controller.onState(payload as ChatStateEvent);
+          if (surface === "companion") void controller.loadChats();
+        } else if (name === "mode.changed") {
+          if ((payload as { mode?: string } | null)?.mode === surface) void controller.takeOver();
+        } else if (name === "profile.status")
           void controller.onProfileStatus(payload as ProfileStatusEvent);
         else {
           const id = (payload as { id?: unknown } | null)?.id;
           const args = (
-            payload as { args?: { sessionId?: string | null; profileId?: string | null } } | null
+            payload as {
+              args?: { sessionId?: string | null; profileId?: string | null; from?: string };
+            } | null
           )?.args;
-          if (id === "farmhand.resumeChat") {
+          if (id === "farmhand.switchMode") {
+            if (args?.from === surface) void controller.switchMode();
+          } else if (id === "farmhand.resumeChat") {
             if (args?.sessionId)
               void controller.open({
                 sessionId: args.sessionId,
@@ -82,6 +100,19 @@ async function main(app: HTMLElement): Promise<void> {
         }
       },
     );
+    // Croft says when a frozen or hidden view is in use again, and when a companion is put away.
+    const report = (mode: Surface) => void host.call(MODE_METHOD, { mode }).catch(() => undefined);
+    croft.onNotification("lifecycle.shown", () => {
+      if (surface === "companion") report("companion");
+      void controller.takeOver();
+    });
+    croft.onNotification("lifecycle.hidden", () => {
+      if (surface === "companion") report("workbench");
+    });
+    if (surface === "companion") {
+      report("companion");
+      await controller.loadChats();
+    }
     await controller.takeDraft();
     // What Croft keeps when the view is frozen: the chat to open again.
     croft.handle("lifecycle.saveState", () => ({ state: { chatId: controller.chatId } }));
