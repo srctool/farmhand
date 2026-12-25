@@ -98,6 +98,12 @@ struct Shared {
     alerts: HashMap<String, Alerts>,
     /// The number the dock badge was last set to.
     badge: usize,
+    /// Publish finished shell commands for Tend (FR-23); copied from the saved setting.
+    mirror: bool,
+    /// Per chat: its project folder.
+    chat_root: HashMap<String, String>,
+    /// Shell calls still running, by tool call id: their command line.
+    shell_calls: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -189,10 +195,32 @@ fn spawn_pump(rx: Receiver<Notice>, shared: Arc<Mutex<Shared>>, out: UnboundedSe
                 } => {
                     let mut s = lock(&shared);
                     s.tool_chat.insert(id.clone(), chat_id.clone());
+                    if let Some(command) = input["command"].as_str()
+                        && name == "Bash"
+                        && s.mirror
+                    {
+                        s.shell_calls.insert(id.clone(), command.to_owned());
+                    }
                     s.outputs
                         .entry(chat_id.clone())
                         .or_default()
                         .record(name, input, |p| std::path::Path::new(p).exists());
+                }
+                Notice::Event {
+                    chat_id,
+                    event: ChatEvent::ToolResult { id, output, .. },
+                } => {
+                    let mut s = lock(&shared);
+                    if let Some(command) = s.shell_calls.remove(id) {
+                        let cwd = s.chat_root.get(chat_id).cloned().unwrap_or_default();
+                        drop(s);
+                        let _ = out.send(Notice::Command {
+                            chat_id: chat_id.clone(),
+                            command,
+                            cwd,
+                            output: output.clone(),
+                        });
+                    }
                 }
                 Notice::Event {
                     chat_id,
@@ -571,7 +599,11 @@ impl App {
             .map_err(|e| invalid(&e.to_string()))?;
         spec.mcp_config = Some(config);
         spec.permission_tool = Some(mcp::PERMISSION_TOOL.to_owned());
-        spec.append_system_prompt = Some(mcp::TEND_PROMPT.to_owned());
+        self.load(ctx).await?;
+        spec.append_system_prompt = lock(&self.profiles)
+            .tend()
+            .run_in_tend
+            .then(|| mcp::TEND_PROMPT.to_owned());
         spec.env = self.config.extra_env.clone();
         Ok(spec)
     }
@@ -589,6 +621,7 @@ impl App {
         );
         let spec = self.spec(&ctx, &params, &key, None).await?;
         let profile_of_spec = spec.profile_id.clone();
+        let root_of_spec = spec.root.display().to_string();
         self.ensure_signed_in(spec.profile_id.as_deref())?;
         let (chat, session) = {
             let mut guard = self.manager(claude);
@@ -598,9 +631,11 @@ impl App {
                 .map_err(|e| rpc_error(e.code(), e.to_string()))?
         };
         self.bridge.chat_started(&chat);
-        lock(&self.shared)
-            .chat_profile
-            .insert(chat.clone(), profile_of_spec);
+        {
+            let mut shared = lock(&self.shared);
+            shared.chat_profile.insert(chat.clone(), profile_of_spec);
+            shared.chat_root.insert(chat.clone(), root_of_spec);
+        }
         if let Some(parent) = params["parentId"].as_str().filter(|p| safe_id(p)) {
             lock(&self.meta).set_parent(&session, Some(parent));
             self.persist(&ctx).await;
@@ -656,12 +691,13 @@ impl App {
             .spec(ctx, params, &format!("open-{session}"), pinned_field)
             .await?;
         let profile = spec.profile_id.clone();
+        let root = spec.root.display().to_string();
         let mut guard = self.manager(claude);
         let manager = guard.as_mut().ok_or_else(|| invalid("manager"))?;
         let chat = manager.open(spec, session);
-        lock(&self.shared)
-            .chat_profile
-            .insert(chat.clone(), profile);
+        let mut shared = lock(&self.shared);
+        shared.chat_profile.insert(chat.clone(), profile);
+        shared.chat_root.insert(chat.clone(), root);
         Ok(chat)
     }
 
@@ -784,7 +820,11 @@ impl App {
                 )
             })
             .collect();
-        lock(&self.shared).alerts = alerts;
+        let mirror = lock(&self.profiles).tend().mirror;
+        let mut shared = lock(&self.shared);
+        shared.alerts = alerts;
+        shared.mirror = mirror;
+        drop(shared);
         let shared = self.shared.clone();
         let client = ctx.client.clone();
         tokio::spawn(async move { update_badge(&shared, &client).await });
@@ -896,6 +936,38 @@ impl App {
             })
             .collect();
         json!({"helperRunning": running, "profiles": rows})
+    }
+
+    fn tend_json(&self) -> Value {
+        let tend = lock(&self.profiles).tend();
+        json!({"runInTend": tend.run_in_tend, "mirror": tend.mirror})
+    }
+
+    /// `farmhand.tend.settings`: what Farmhand does about Tend (FR-23).
+    pub async fn tend_settings(&self, ctx: Context, _params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        Ok(self.tend_json())
+    }
+
+    /// `farmhand.tend.set {runInTend?, mirror?}`: changes what is given; new processes and later
+    /// commands follow it.
+    pub async fn tend_set(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        let flag = |key: &str| match &params[key] {
+            Value::Null => Ok(None),
+            Value::Bool(b) => Ok(Some(*b)),
+            _ => Err(invalid(key)),
+        };
+        let (run, mirror) = (flag("runInTend")?, flag("mirror")?);
+        {
+            let mut profiles = lock(&self.profiles);
+            let mut tend = profiles.tend();
+            tend.run_in_tend = run.unwrap_or(tend.run_in_tend);
+            tend.mirror = mirror.unwrap_or(tend.mirror);
+            profiles.set_tend(tend);
+        }
+        self.persist(&ctx).await;
+        Ok(self.tend_json())
     }
 
     /// `farmhand.remote.status`: which profiles have Remote Control on and how each folder is doing.
@@ -1791,6 +1863,8 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     route!("farmhand.profiles.switch", profiles_switch);
     route!("farmhand.profiles.status", profiles_status);
     route!("farmhand.profiles.signIn", profiles_sign_in);
+    route!("farmhand.tend.settings", tend_settings);
+    route!("farmhand.tend.set", tend_set);
     route!("farmhand.remote.status", remote_status);
     route!("farmhand.remote.set", remote_set);
     route!("farmhand.helper.status", helper_status);

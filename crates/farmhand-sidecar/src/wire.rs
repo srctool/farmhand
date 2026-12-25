@@ -92,6 +92,16 @@ pub fn state_name(s: ChatState) -> &'static str {
 /// The host event for a notice; `None` for notices that stay inside the sidecar.
 pub fn notice(n: &Notice) -> Option<(&'static str, Value)> {
     Some(match n {
+        Notice::Command {
+            chat_id,
+            command,
+            cwd,
+            output,
+        } => (
+            "srctool.farmhand.agent.command",
+            json!({"agent": "Claude Code", "chat": {"id": chat_id},
+                   "command": command, "cwd": cwd, "output": output}),
+        ),
         Notice::Event { chat_id, event: e } => (
             "srctool.farmhand.chat.event",
             json!({"chatId": chat_id, "event": event(e)}),

@@ -175,6 +175,10 @@ const written: Record<string, Handler> = {
 function graft(over: Partial<Graft> = {}): { g: Graft; opened: [string, string][] } {
   const opened: [string, string][] = [];
   const g: Graft = {
+    openFile: async (project, file) => {
+      opened.push([project, file]);
+      return true;
+    },
     openReview: async (project, files) => {
       opened.push([project, files.join(",")]);
       return true;
@@ -209,11 +213,11 @@ test("FR-18 AC-5 a click on a changed file asks Croft to open its diff in the op
   assert.equal(c.state.openError, null);
 });
 
-test("FR-18 without Graft the files are listed and nothing is clickable", async () => {
+test("FR-18 without Graft the files are listed and no name opens a diff", async () => {
   const c = new PanelController(fake(written).host, graft({ available: async () => false }).g);
   await c.show("c1");
   const html = render(c.state);
-  assert.match(html, /\/work\/demo\/src\/a\.ts/);
+  assert.match(html, /<span class="path">src\/a\.ts<\/span>/);
   assert.doesNotMatch(html, /data-action="open-diff"/);
 });
 
@@ -234,4 +238,36 @@ test("FR-18 Review in Graft hands over every file of the open project at once", 
   assert.match(render(c.state), /data-action="review-all"/);
   await c.reviewAll();
   assert.deepEqual(opened, [["p1", "src/a.ts,new <1>.md"]]);
+});
+
+test("FR-18 Open in Tend asks Croft to open the file, with or without Graft", async () => {
+  for (const available of [true, false]) {
+    const { g, opened } = graft({ available: async () => available });
+    const c = new PanelController(fake(written).host, g);
+    await c.show("c1");
+    assert.match(render(c.state), /data-action="open-file" data-path="src\/a.ts"/);
+    await c.openFile("src/a.ts");
+    assert.deepEqual(opened, [["p1", "src/a.ts"]]);
+  }
+});
+
+test("FR-23 both Tend settings show as switches, with or without a chat, and a click saves", async () => {
+  let saved = { runInTend: true, mirror: false };
+  const { host, calls } = fake({
+    ...base,
+    "farmhand.tend.settings": () => saved,
+    "farmhand.tend.set": (p) => {
+      saved = { ...saved, ...p };
+      return saved;
+    },
+  });
+  const c = new PanelController(host);
+  await c.loadTend();
+  assert.match(render(c.state), /data-action="tend-run" checked/);
+  assert.match(render(c.state), /data-action="tend-mirror">/);
+  await c.setTend({ mirror: true });
+  assert.deepEqual(calls.at(-1), ["farmhand.tend.set", { mirror: true }]);
+  assert.match(render(c.state), /data-action="tend-mirror" checked/);
+  await c.show("c1");
+  assert.match(render(c.state), /data-action="tend-mirror" checked/, "kept when a chat shows");
 });

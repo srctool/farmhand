@@ -46,8 +46,6 @@ async function main(app: HTMLElement): Promise<void> {
       },
       {
         copy: (text) => void navigator.clipboard.writeText(text),
-        // Tend is not part of 1.0's host work (Roadmap › Deferred): the link has nowhere to go yet.
-        openTend: () => undefined,
       },
     );
     await subscribe(

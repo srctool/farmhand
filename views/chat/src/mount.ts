@@ -9,7 +9,6 @@ import { render } from "./render.js";
 
 export interface Callbacks {
   copy(text: string): void;
-  openTend(toolUseId: string): void;
 }
 
 export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): ChatController {
@@ -131,8 +130,6 @@ export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): 
       }
       case "open-diff":
         return void controller.openDiff(id);
-      case "open-tend":
-        return callbacks.openTend(id);
     }
   });
   return controller;

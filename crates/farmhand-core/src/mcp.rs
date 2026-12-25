@@ -18,8 +18,8 @@ pub const SERVER_NAME: &str = "croft";
 /// Claude Code's `--permission-prompt-tool` value for the bridge (FH-2, confirmed in M0-2).
 pub const PERMISSION_TOOL: &str = "mcp__croft__farmhand_permission";
 /// Appended to Claude Code's system prompt (Croft ADR-59, Architecture › Running Claude Code).
-pub const TEND_PROMPT: &str = "When you build, run, serve or test something, or need logs, use the tend_* tools \
-so the run is visible to the user in Tend, instead of running it in a hidden shell.";
+pub const TEND_PROMPT: &str = "If tend_* tools are available: when you build, run, serve or test something, or \
+need logs, use them, so the run is visible to the user in Tend, instead of running it in a hidden shell.";
 
 /// The `--mcp-config` file's content for a chat in `field`. `croft` is the CLI to run.
 pub fn config(croft: &Path, field: &str) -> Value {
