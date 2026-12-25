@@ -294,3 +294,5 @@ Ruling: at most 50 files are counted per load — one Graft call per file — co
 Ruling: the manifest declares `window` before the Croft that honours it is released — the value is already in the 0.8 schema and older hosts treat it as `field` — cost if wrong: an older Croft rejects or mishandles the sprout.
 - 2026-12-24 M2-2 (#22): Review in Graft, and counts with Open diff on the chat's edit rows (FR-18, tested with a fake Graft). Ready for PM.
 Ruling: Review in Graft is shown before the Croft that carries it is released — the failure is shown in the panel and nothing else depends on it — cost if wrong: a button that fails on Croft 0.8.1.
+- 2026-12-25 M2-5 (#25): `farmhand.chat.draft` carries the chat and its unsent draft to the other mode's view (FR-26, approved by the user); a message in a resumed session now continues it (FR-8). Ready for PM.
+Ruling: the draft is held by the sidecar in memory, one per window — companion views get no saveState/restoreState, and nothing typed should reach the disk — cost if wrong: a draft is lost when the sidecar restarts.

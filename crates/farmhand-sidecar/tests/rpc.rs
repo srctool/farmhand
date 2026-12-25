@@ -2616,3 +2616,69 @@ async fn fr_32_the_keep_awake_setting_survives_a_restart() {
     assert_eq!(status, json!({"running": false, "keepAwake": true}));
     let _ = std::fs::remove_dir_all(&storage);
 }
+
+#[tokio::test]
+async fn fr_26_the_draft_one_view_saves_is_what_the_next_view_reads() {
+    let mut host = ready("simple-reply", &[]).await;
+    let none = host
+        .request("farmhand.chat.draft", json!({}))
+        .await
+        .outcome
+        .expect("read");
+    assert_eq!(none, json!({"draft": null}));
+    let draft = json!({
+        "chatId": "chat-1",
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "profileId": "personal",
+        "profileName": "Default",
+        "signInCommand": "claude",
+        "root": "/p",
+        "text": "half a thought",
+        "attachments": [{"kind": "file", "path": "src/a.ts"}]
+    });
+    host.request("farmhand.chat.draft", json!({"save": draft}))
+        .await
+        .outcome
+        .expect("save");
+    let read = host
+        .request("farmhand.chat.draft", json!({}))
+        .await
+        .outcome
+        .expect("read");
+    assert_eq!(read, json!({"draft": draft}));
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+#[tokio::test]
+async fn fr_26_a_draft_of_the_wrong_shape_or_size_is_refused_and_the_old_one_kept() {
+    let mut host = ready("simple-reply", &[]).await;
+    let draft = |text: String, attachments: Value| {
+        json!({
+            "chatId": null, "sessionId": null, "profileId": "personal", "profileName": "Default",
+            "signInCommand": "claude", "root": "/p", "text": text, "attachments": attachments
+        })
+    };
+    let good = draft("keep me".into(), json!([]));
+    host.request("farmhand.chat.draft", json!({"save": good}))
+        .await
+        .outcome
+        .expect("save");
+    for bad in [
+        json!("text"),
+        json!({"text": "no pin", "attachments": []}),
+        draft("x".repeat(200_001), json!([])),
+        draft(String::new(), json!([{"kind": "other", "path": "a"}])),
+    ] {
+        let refused = host
+            .request("farmhand.chat.draft", json!({"save": bad}))
+            .await;
+        assert!(refused.outcome.is_err());
+    }
+    let read = host
+        .request("farmhand.chat.draft", json!({}))
+        .await
+        .outcome
+        .expect("read");
+    assert_eq!(read["draft"]["text"], "keep me");
+    let _ = std::fs::remove_dir_all(&host.storage);
+}

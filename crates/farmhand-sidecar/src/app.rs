@@ -76,6 +76,9 @@ pub struct Config {
 
 #[derive(Default)]
 struct Shared {
+    /// What the chat view has not sent, and which chat it is in (FR-26). One per window, in memory
+    /// only: it is for the view that replaces this one, not for the next start.
+    draft: Option<Value>,
     /// Which chat a tool call belongs to: seen in its `toolUse` event.
     tool_chat: HashMap<String, String>,
     /// Per chat: tokens in the window and its size, from the last finished turn.
@@ -263,6 +266,44 @@ fn safe_id(id: &str) -> bool {
     id.len() <= 100
         && id.starts_with(|c: char| c.is_ascii_alphanumeric())
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// The longest draft kept, in characters.
+const MAX_DRAFT: usize = 200_000;
+
+/// A view's draft, rebuilt from the fields it may hold; `None` if one is missing or wrong.
+fn draft_of(v: &Value) -> Option<Value> {
+    let short = |name: &str| v[name].as_str().filter(|s| s.len() <= 4096);
+    let id = |name: &str| match &v[name] {
+        Value::Null => Some(Value::Null),
+        Value::String(s) if safe_id(s) => Some(json!(s)),
+        _ => None,
+    };
+    let text = v["text"]
+        .as_str()
+        .filter(|t| t.chars().count() <= MAX_DRAFT)?;
+    let attachments = v["attachments"]
+        .as_array()
+        .filter(|a| a.len() <= 50)?
+        .iter()
+        .map(|a| {
+            let kind = a["kind"]
+                .as_str()
+                .filter(|k| matches!(*k, "file" | "image"))?;
+            let path = a["path"].as_str().filter(|p| p.len() <= 4096)?;
+            Some(json!({"kind": kind, "path": path}))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(json!({
+        "chatId": id("chatId")?,
+        "sessionId": id("sessionId")?,
+        "profileId": short("profileId")?,
+        "profileName": short("profileName")?,
+        "signInCommand": short("signInCommand")?,
+        "root": short("root")?,
+        "text": text,
+        "attachments": attachments,
+    }))
 }
 
 /// A field id read from saved state: used in a file the chat's MCP config names, so it is checked.
@@ -1436,6 +1477,17 @@ impl App {
         Ok(json!({"files": files}))
     }
 
+    /// `farmhand.chat.draft`: with `save`, keeps it; always without, answers what is kept (FR-26).
+    /// The two modes are two views, and this is how the second starts where the first stopped.
+    pub async fn chat_draft(&self, _ctx: Context, params: Value) -> Result<Value, RpcError> {
+        if let Some(save) = params.get("save") {
+            let draft = draft_of(save).ok_or_else(|| invalid("save"))?;
+            lock(&self.shared).draft = Some(draft);
+            return Ok(json!({}));
+        }
+        Ok(json!({"draft": lock(&self.shared).draft}))
+    }
+
     /// `farmhand.chat.connectors`: the MCP servers the chat's process connected, from its `init` line.
     pub async fn chat_connectors(&self, _ctx: Context, params: Value) -> Result<Value, RpcError> {
         let chat = params["chatId"].as_str().ok_or_else(|| invalid("chatId"))?;
@@ -1748,6 +1800,7 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     route!("farmhand.chat.compact", chat_compact);
     route!("farmhand.chat.outputs", chat_outputs);
     route!("farmhand.chat.connectors", chat_connectors);
+    route!("farmhand.chat.draft", chat_draft);
     route!("farmhand.chat.permission", chat_permission);
     route!("farmhand.chat.folders", chat_folders);
     route!("farmhand.chat.addFolder", chat_add_folder);
