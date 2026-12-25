@@ -9,6 +9,7 @@
 //! Chat context, compact, outputs and connectors read what the runner saw (`Shared`).
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -304,6 +305,17 @@ fn draft_of(v: &Value) -> Option<Value> {
         "text": text,
         "attachments": attachments,
     }))
+}
+
+/// The user's home folder. Windows sets `USERPROFILE` and usually no `HOME`; Croft passes a sidecar
+/// whichever the system has.
+fn home_from(home: Option<OsString>, user_profile: Option<OsString>) -> PathBuf {
+    [home, user_profile]
+        .into_iter()
+        .flatten()
+        .find(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_default()
 }
 
 /// A field id read from saved state: used in a file the chat's MCP config names, so it is checked.
@@ -707,8 +719,7 @@ impl App {
         self.config
             .home
             .clone()
-            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-            .unwrap_or_default()
+            .unwrap_or_else(|| home_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE")))
     }
 
     /// Reads the saved profiles and session metadata once.
@@ -1865,4 +1876,28 @@ pub fn sprout(app: Arc<App>) -> Sprout {
 
 fn paths(list: &[PathBuf]) -> Vec<String> {
     list.iter().map(|p| p.display().to_string()).collect()
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::home_from;
+    use std::path::PathBuf;
+
+    #[test]
+    fn nfr_6_windows_has_no_home_so_the_user_profile_stands_in() {
+        let dir = |d: &str| Some(d.into());
+        assert_eq!(
+            home_from(None, dir("C:/Users/a")),
+            PathBuf::from("C:/Users/a")
+        );
+        assert_eq!(
+            home_from(dir(""), dir("C:/Users/a")),
+            PathBuf::from("C:/Users/a")
+        );
+        assert_eq!(
+            home_from(dir("/home/a"), dir("C:/x")),
+            PathBuf::from("/home/a")
+        );
+        assert_eq!(home_from(None, None), PathBuf::new());
+    }
 }
