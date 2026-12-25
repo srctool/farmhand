@@ -96,6 +96,8 @@ struct Shared {
     /// Per profile id: its name and whether it notifies and badges (FH-18). Copied from the
     /// profiles whenever they change, so the notice path never waits on the profiles' lock.
     alerts: HashMap<String, Alerts>,
+    /// The surface in use (FR-26): the companion while it shows, otherwise the workbench.
+    companion: bool,
     /// The number the dock badge was last set to.
     badge: usize,
     /// Publish finished shell commands for Tend (FR-23); copied from the saved setting.
@@ -332,6 +334,8 @@ fn draft_of(v: &Value) -> Option<Value> {
         "root": short("root")?,
         "text": text,
         "attachments": attachments,
+        "surface": if v["surface"] == "companion" { "companion" } else { "workbench" },
+        "scroll": v["scroll"].as_u64().unwrap_or(0),
     }))
 }
 
@@ -938,6 +942,32 @@ impl App {
         json!({"helperRunning": running, "profiles": rows})
     }
 
+    fn mode_name(companion: bool) -> &'static str {
+        if companion { "companion" } else { "workbench" }
+    }
+
+    /// `farmhand.mode.set {mode}`: a view says which surface is now in use (FR-26). The view itself
+    /// asks Croft to show or hide the companion: Croft keeps a companion with the view's project.
+    pub async fn mode_set(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        let companion = match params["mode"].as_str() {
+            Some("companion") => true,
+            Some("workbench") => false,
+            _ => return Err(invalid("mode")),
+        };
+        let changed = std::mem::replace(&mut lock(&self.shared).companion, companion) != companion;
+        if changed {
+            let _: Result<Value, _> = ctx
+                .client
+                .call(
+                    "events.publish",
+                    &json!({"topic": "srctool.farmhand.mode.changed",
+                            "payload": {"mode": Self::mode_name(companion)}}),
+                )
+                .await;
+        }
+        Ok(json!({}))
+    }
+
     fn tend_json(&self) -> Value {
         let tend = lock(&self.profiles).tend();
         json!({"runInTend": tend.run_in_tend, "mirror": tend.mirror})
@@ -1060,11 +1090,17 @@ impl App {
         if !id.starts_with("farmhand.") {
             return Err(invalid("id"));
         }
+        // Both views hear ⌥⌘I; only the one in use may act on it (FR-26).
+        let args = if id == "farmhand.switchMode" {
+            json!({"from": Self::mode_name(lock(&self.shared).companion)})
+        } else {
+            params["args"].clone()
+        };
         let _: Result<Value, _> = ctx
             .client
             .call(
                 "events.publish",
-                &json!({"topic": "srctool.farmhand.command", "payload": {"id": id, "args": params["args"]}}),
+                &json!({"topic": "srctool.farmhand.command", "payload": {"id": id, "args": args}}),
             )
             .await;
         Ok(Value::Null)
@@ -1863,6 +1899,7 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     route!("farmhand.profiles.switch", profiles_switch);
     route!("farmhand.profiles.status", profiles_status);
     route!("farmhand.profiles.signIn", profiles_sign_in);
+    route!("farmhand.mode.set", mode_set);
     route!("farmhand.tend.settings", tend_settings);
     route!("farmhand.tend.set", tend_set);
     route!("farmhand.remote.status", remote_status);

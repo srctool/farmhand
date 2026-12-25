@@ -99,6 +99,19 @@ part = "chat"
 title = "Find in Chat"
 keybinding = "mod+f"
 
+[[contributes.commands]]
+id = "farmhand.switchMode"
+part = "chat"
+title = "Switch Between Workbench and Companion"
+keybinding = "mod+alt+i"
+
+# The same chat beside the other sprouts (FR-26, FH-6, Croft ADR-52), with a chat picker on top.
+[[contributes.companions]]
+id = "chat"
+part = "chat"
+title = "Farmhand"
+entry = "dist/views/companion/index.html"
+
 [[contributes.switchers]]
 id = "profile"
 part = "profiles"
@@ -139,3 +152,10 @@ menu = "sprout"
 command = "farmhand.findInChat"
 group = "find"
 order = 1
+
+[[contributes.menus]]
+part = "chat"
+menu = "view"
+command = "farmhand.switchMode"
+group = "panel"
+order = 2

@@ -32,6 +32,13 @@ export interface ViewState {
   /** Set when the process ended without finishing a turn. */
   exited: { stderrTail: string[] } | null;
   loading: boolean;
+  /** FR-26: which surface this is; left out, there is no mode button. */
+  surface?: "workbench" | "companion";
+  /** The companion's picker: chats of this project. */
+  chats?: { id: string; label: string }[];
+  /** The session shown, `null` for a chat not started. */
+  current?: string | null;
+  modeError?: string | null;
   /** Tool rows the user expanded. */
   expanded: ReadonlySet<string>;
   /** Tool results shown in full. */
@@ -73,15 +80,36 @@ const RUN_LABEL: Record<RunState | "none", string> = {
 
 export function render(s: ViewState): string {
   const banner = blocker(s.blocker, s.signingIn);
-  return `<header><h2 data-action="rename" title="Double-click to rename">${escapeHtml(s.title)}</h2>${
+  const title =
+    s.surface === "companion"
+      ? picker(s)
+      : `<h2 data-action="rename" title="Double-click to rename">${escapeHtml(s.title)}</h2>`;
+  const mode = s.surface
+    ? `<button data-action="switch-mode">${s.surface === "companion" ? "Open workbench" : "Move to companion"}</button>`
+    : "";
+  const modeError = s.modeError
+    ? `<p class="error" role="alert">${escapeHtml(s.modeError)}</p>`
+    : "";
+  return `<header>${title}${
     RUN_LABEL[s.run] ? `<span class="chip">${RUN_LABEL[s.run]}</span>` : ""
   }${
     s.pin
       ? `<span class="chip pin" title="${escapeHtml(s.pin.folder)}">${escapeHtml(s.pin.profile)} · ${escapeHtml(folderName(s.pin.folder))}</span>`
       : ""
-  }<button data-action="menu" aria-haspopup="menu" aria-label="More">⋯</button></header>${banner}${findBar(s)}<div class="messages" aria-live="polite">${
+  }${mode}<button data-action="menu" aria-haspopup="menu" aria-label="More">⋯</button></header>${modeError}${banner}${findBar(s)}<div class="messages" aria-live="polite">${
     s.loading ? skeleton() : entries(s)
   }</div>${s.exited ? exited(s.exited.stderrTail) : ""}${promptBox(s, banner !== "")}`;
+}
+
+/** The companion's header: the session list, collapsed to one menu (FR-26). */
+function picker(s: ViewState): string {
+  const options = (s.chats ?? [])
+    .map(
+      (c) =>
+        `<option value="${escapeHtml(c.id)}"${c.id === s.current ? " selected" : ""}>${escapeHtml(c.label)}</option>`,
+    )
+    .join("");
+  return `<select data-pick aria-label="Chat"><option value="">New chat</option>${options}</select>`;
 }
 
 /** The messages, with those that hold the search marked and the current one flagged. */
