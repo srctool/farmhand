@@ -13,12 +13,6 @@ export const COMMANDS = [
   { id: "farmhand.stop", title: "Stop", keybinding: "mod+.", part: "chat" },
   { id: "farmhand.focusPrompt", title: "Focus the Prompt", keybinding: "mod+l", part: "chat" },
   { id: "farmhand.findInChat", title: "Find in Chat", keybinding: "mod+f", part: "chat" },
-  {
-    id: "farmhand.toggleSessionPanel",
-    title: "Show or Hide the Session Panel",
-    keybinding: "mod+shift+i",
-    part: "session-panel",
-  },
 ] as const;
 
 export type CommandId = (typeof COMMANDS)[number]["id"];

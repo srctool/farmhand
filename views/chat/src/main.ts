@@ -12,6 +12,7 @@ import {
 } from "@srctool/farmhand-protocol";
 import { connectView } from "@srctool/farmhand-sdk";
 import { applyTheme, graftFrom, hostFrom, projectRoot, subscribe } from "@srctool/farmhand-shared";
+import { type PickItem, signInCommandFor } from "./controller.js";
 import { mount } from "./mount.js";
 
 // The host sends `initialize` when the frame has loaded, and a module that is still waiting at its top
@@ -42,12 +43,19 @@ async function main(app: HTMLElement): Promise<void> {
         graft: graftFrom(croft),
         profileId: profile?.id ?? current,
         profileName: profile?.name ?? "Default",
-        signInCommand: profile?.folder ? `CLAUDE_CONFIG_DIR=${profile.folder} claude` : "claude",
+        signInCommand: signInCommandFor(profile?.folder),
       },
       {
         copy: (text) => void navigator.clipboard.writeText(text),
       },
     );
+    const quickPick = async (items: PickItem[]) => {
+      const { ids } = (await croft.request("ui.quickPick", {
+        items,
+        placeholder: "Resume a chat",
+      })) as { ids: string[] | null };
+      return ids?.[0] ?? null;
+    };
     await subscribe(
       croft,
       ["chat.event", "chat.state", "profile.status", "command"],
@@ -60,10 +68,17 @@ async function main(app: HTMLElement): Promise<void> {
           void controller.onProfileStatus(payload as ProfileStatusEvent);
         else {
           const id = (payload as { id?: unknown } | null)?.id;
-          const args = (payload as { args?: { sessionId?: string | null } } | null)?.args;
-          if (id === "farmhand.resumeChat" && args?.sessionId)
-            void controller.open({ sessionId: args.sessionId });
-          else if (isCommandId(id)) controller.command(id);
+          const args = (
+            payload as { args?: { sessionId?: string | null; profileId?: string | null } } | null
+          )?.args;
+          if (id === "farmhand.resumeChat") {
+            if (args?.sessionId)
+              void controller.open({
+                sessionId: args.sessionId,
+                profileId: args.profileId ?? null,
+              });
+            else void controller.pickChat(quickPick).catch(() => undefined);
+          } else if (isCommandId(id)) controller.command(id);
         }
       },
     );

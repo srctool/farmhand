@@ -13,7 +13,9 @@ import {
   ErrorCodes,
   type PermissionAnswer,
   type ProfileStatusEvent,
+  type ProfilesList,
   type RunState,
+  type SessionsList,
   type SlashCommand,
   type UserMessage,
 } from "@srctool/farmhand-protocol";
@@ -42,6 +44,17 @@ export interface Options {
 /** The tools whose row can show a diff. */
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
+/** The terminal command that signs a profile in (F9). */
+export function signInCommandFor(folder: string | null | undefined): string {
+  return folder ? `CLAUDE_CONFIG_DIR=${folder} claude` : "claude";
+}
+
+/** One row of the host's quick pick. */
+export interface PickItem {
+  id: string;
+  label: string;
+}
+
 interface RpcError {
   data?: { code?: string };
   code?: string;
@@ -59,6 +72,10 @@ export class ChatController {
   /** The Claude Code session of this chat; with no `chatId` yet, the one a message resumes. */
   private sessionId: string | null = null;
   private keeping: ReturnType<typeof setTimeout> | null = null;
+  /** Counts chats shown here, so an answer for one that was left does not take over the next. */
+  private generation = 0;
+  /** Set while the profile of a newly shown chat is read; a send waits for it. */
+  private switching: Promise<void> | null = null;
   private listeners = new Set<(s: ViewState) => void>();
   /** The open project, once Graft was found; `null` means no diffs here. */
   private graftProject: Promise<{ id: string; root: string } | null> | null = null;
@@ -196,11 +213,86 @@ export class ChatController {
     this.knownPaths = new Set(paths);
   }
 
-  /** Opens an existing session: shows its past events while they load. */
-  async open(chatKey: { sessionId: string }): Promise<void> {
+  /** Leaves the chat shown; it keeps running in the sidecar. */
+  private reset(): number {
+    this.generation += 1;
     this.chatId = null;
+    this.sessionId = null;
+    this.lastMessage = null;
+    this.resendOnSignIn = false;
+    this.set({
+      title: this.o.title ?? "New chat",
+      run: "none",
+      transcript: emptyTranscript(),
+      blocker: null,
+      exited: null,
+      loading: false,
+      expanded: new Set(),
+      showAll: new Set(),
+      diffs: new Map(),
+      attachError: null,
+      signingIn: null,
+      find: closedFind(),
+    });
+    return this.generation;
+  }
+
+  /** Takes on a profile: `null` is the one the switcher shows. A chat keeps it from then on. */
+  private useProfile(id: string | null): Promise<void> {
+    const read = async () => {
+      try {
+        const { profiles, current } = await this.o.host.call<ProfilesList>(
+          "farmhand.profiles.list",
+          {},
+        );
+        const profile = profiles.find((p) => p.id === (id ?? current));
+        if (!profile) return;
+        this.o = {
+          ...this.o,
+          profileId: profile.id,
+          profileName: profile.name,
+          signInCommand: signInCommandFor(profile.folder),
+        };
+        this.set({ pin: { profile: profile.name, folder: this.o.root } });
+      } catch {
+        // The profile already in use stays; sending still says what is wrong.
+      }
+    };
+    const done = read().finally(() => {
+      if (this.switching === done) this.switching = null;
+    });
+    this.switching = done;
+    return done;
+  }
+
+  /** FR-24 New Chat: an empty chat on the profile now shown. */
+  async newChat(): Promise<void> {
+    this.reset();
+    this.set({ draft: "", attachments: [] });
+    this.focusRequest = "prompt";
+    await this.useProfile(null);
+  }
+
+  /** FR-24 Resume a Chat…: picks one of this project's chats of the profile shown. */
+  async pickChat(pick: (items: PickItem[]) => Promise<string | null>): Promise<void> {
+    await this.useProfile(null);
+    const { sessions } = await this.o.host.call<SessionsList>("farmhand.sessions.list", {
+      root: this.o.root,
+      profileId: this.o.profileId,
+    });
+    const id = await pick(sessions.map((s) => ({ id: s.id, label: s.title })));
+    if (id) await this.open({ sessionId: id });
+  }
+
+  /**
+   * Opens an existing session: shows its past events while they load. `profileId` says whose it is
+   * (`null`: the profile shown); left out, the chat's profile is already set.
+   */
+  async open(chatKey: { sessionId: string; profileId?: string | null }): Promise<void> {
+    const shown = this.reset();
     this.sessionId = chatKey.sessionId;
     this.set({ loading: true });
+    if (chatKey.profileId !== undefined) await this.useProfile(chatKey.profileId);
     try {
       const got = await this.o.host.call<{ events: ChatEvent[]; total: number }>(
         "farmhand.sessions.get",
@@ -209,10 +301,12 @@ export class ChatController {
           id: chatKey.sessionId,
         },
       );
+      if (shown !== this.generation) return;
       this.set({ transcript: replay(got.events), loading: false, diffs: new Map() });
       void this.markDiffs();
       this.keepDraft();
     } catch (e) {
+      if (shown !== this.generation) return;
       this.set({ loading: false, blocker: this.blockerFor(e) });
     }
   }
@@ -226,6 +320,9 @@ export class ChatController {
   }
 
   private async deliver(message: UserMessage): Promise<void> {
+    const shown = this.generation;
+    if (this.switching) await this.switching;
+    if (shown !== this.generation) return;
     this.lastMessage = message;
     try {
       if (this.chatId === null && this.sessionId !== null) {
@@ -235,6 +332,7 @@ export class ChatController {
           profileId: this.o.profileId,
           message,
         });
+        if (shown !== this.generation) return;
         this.chatId = sent.chatId;
       } else if (this.chatId === null) {
         const started = await this.o.host.call<{ chatId: string; sessionId: string }>(
@@ -245,6 +343,7 @@ export class ChatController {
             message,
           },
         );
+        if (shown !== this.generation) return;
         this.chatId = started.chatId;
         this.sessionId = started.sessionId;
       } else {
@@ -252,6 +351,7 @@ export class ChatController {
       }
       this.keepDraft();
     } catch (e) {
+      if (shown !== this.generation) return;
       // Keep what the user wrote: a refused send must not lose the message.
       // A refused image says why (too big, not an image) and stays removable.
       const blocker = this.blockerFor(e);
@@ -382,6 +482,9 @@ export class ChatController {
    */
   command(id: CommandId): boolean {
     switch (id) {
+      case "farmhand.newChat":
+        void this.newChat();
+        return true;
       case "farmhand.stop":
         void this.stop();
         return true;

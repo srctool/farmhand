@@ -359,7 +359,7 @@ test("FR-24 Stop runs the chat's stop, and Focus the Prompt asks the page to foc
   assert.equal(c.command("farmhand.stop"), true);
   assert.equal(c.command("farmhand.focusPrompt"), true);
   assert.equal(c.focusRequest, "prompt");
-  assert.equal(c.command("farmhand.newChat"), false, "the shell's, not the chat's");
+  assert.equal(c.command("farmhand.resumeChat"), false, "it needs a chat to be picked first");
 });
 
 test("FR-24 ↑ in an empty prompt puts the last message back to edit, and not over a draft", () => {
@@ -696,4 +696,88 @@ test("FR-8 a message in a resumed session continues it instead of starting anoth
   });
   assert.equal(c.chatId, "chat-9");
   assert.ok(!calls.some(([m]) => m === "farmhand.chat.start"));
+});
+
+/** A host with two profiles and two chats of the project. */
+function profiledHost(current = "p2") {
+  const calls: Array<[string, unknown]> = [];
+  const host: ChatHost = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      calls.push([method, params]);
+      if (method === "farmhand.profiles.list")
+        return {
+          profiles: [
+            { id: "p1", name: "Personal", folder: null },
+            { id: "p2", name: "Work", folder: "/w" },
+          ],
+          current,
+        } as T;
+      if (method === "farmhand.sessions.list")
+        return { sessions: [{ id: "s9", title: "Fix the bug" }], cursor: null } as T;
+      if (method === "farmhand.sessions.get") return { events: [], total: 0 } as T;
+      if (method === "farmhand.chat.start") return { chatId: "chat-2", sessionId: "s2" } as T;
+      return {} as T;
+    },
+  };
+  return { host, calls };
+}
+const params = (calls: Array<[string, unknown]>, method: string) =>
+  calls.filter(([m]) => m === method).map(([, p]) => p as Record<string, unknown>);
+
+test("FR-24 New Chat empties the chat and starts the next one with the profile now shown", async () => {
+  const { host, calls } = profiledHost();
+  const c = new ChatController({ host, ...OPTS });
+  await c.open({ sessionId: "s1" });
+  c.onEvent({ kind: "user", text: "old", attachments: [] });
+  assert.equal(c.command("farmhand.newChat"), true);
+  await c.newChat();
+  assert.equal(c.state.transcript.entries.length, 0);
+  assert.equal(c.state.pin?.profile, "Work");
+  c.setDraft("hello");
+  await c.send();
+  assert.equal(params(calls, "farmhand.chat.start")[0]?.["profileId"], "p2");
+});
+
+test("FR-24 resuming an archived chat reads it with the profile it belongs to", async () => {
+  const { host, calls } = profiledHost();
+  const c = new ChatController({ host, ...OPTS });
+  await c.open({ sessionId: "s1", profileId: "p1" });
+  assert.equal(params(calls, "farmhand.sessions.get")[0]?.["profileId"], "p1");
+  assert.equal(c.state.pin?.profile, "Personal");
+});
+
+test("FR-24 Resume a Chat… offers this project's chats and opens the one picked", async () => {
+  const { host, calls } = profiledHost();
+  const c = new ChatController({ host, ...OPTS });
+  const offered: unknown[] = [];
+  await c.pickChat(async (items) => {
+    offered.push(...items);
+    return "s9";
+  });
+  assert.deepEqual(offered, [{ id: "s9", label: "Fix the bug" }]);
+  assert.equal(params(calls, "farmhand.sessions.get")[0]?.["id"], "s9");
+  const before = calls.length;
+  await c.pickChat(async () => null);
+  assert.equal(params(calls.slice(before), "farmhand.sessions.get").length, 0, "dismissed");
+});
+
+test("FR-24 a reply to the chat left behind does not take over the new one", async () => {
+  let release = (): void => undefined;
+  const held = new Promise<unknown>((r) => {
+    release = () => r(null);
+  });
+  const { host } = profiledHost();
+  const slow: ChatHost = {
+    async call<T>(method: string, p?: unknown): Promise<T> {
+      if (method === "farmhand.chat.start") await held;
+      return host.call<T>(method, p);
+    },
+  };
+  const c = new ChatController({ host: slow, ...OPTS });
+  c.setDraft("first");
+  const sending = c.send();
+  await c.newChat();
+  release();
+  await sending;
+  assert.equal(c.chatId, null);
 });

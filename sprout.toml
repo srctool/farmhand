@@ -99,12 +99,6 @@ part = "chat"
 title = "Find in Chat"
 keybinding = "mod+f"
 
-[[contributes.commands]]
-id = "farmhand.toggleSessionPanel"
-part = "session-panel"
-title = "Show or Hide the Session Panel"
-keybinding = "mod+shift+i"
-
 [[contributes.switchers]]
 id = "profile"
 part = "profiles"
@@ -144,11 +138,4 @@ part = "chat"
 menu = "sprout"
 command = "farmhand.findInChat"
 group = "find"
-order = 1
-
-[[contributes.menus]]
-part = "session-panel"
-menu = "view"
-command = "farmhand.toggleSessionPanel"
-group = "panel"
 order = 1

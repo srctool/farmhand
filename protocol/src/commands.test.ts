@@ -50,7 +50,6 @@ test("FR-24 every command and the profile switcher is in a menu, with the UI spe
   assert.equal(key("farmhand.newChat"), "mod+n");
   assert.equal(key("farmhand.stop"), "mod+.");
   assert.equal(key("farmhand.focusPrompt"), "mod+l");
-  assert.equal(key("farmhand.toggleSessionPanel"), "mod+shift+i");
   assert.equal(key("farmhand.findInChat"), "mod+f");
 });
 
