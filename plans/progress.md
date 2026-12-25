@@ -305,3 +305,6 @@ Ruling: x64 only for Windows and Linux, as before — no arm64 machine to check 
 Ruling: mirroring shell commands to Tend is off until the user turns it on, though FR-23 reads as on — a command's output can hold secrets, any sprout may listen to the topic, and Tend has no mirror tab yet — cost if wrong: flip one default.
 Ruling: Farmhand cannot ask whether Tend is on (Tend provides no interface), so the instruction says to use `tend_*` tools only if they are available — cost if wrong: add the check when Croft offers one.
 Ruling: the `tend_run` row shows "In Tend" instead of an "Open in Tend" button — no plugin API focuses another sprout's terminal, and the old button did nothing — cost if wrong: the button returns with such a method.
+- 2026-12-26 Menu commands fixed (FR-24): New Chat did nothing; Resume a Chat… needs a pick; a resumed chat used the wrong profile after a switch.
+
+Ruling: "Show or Hide the Session Panel" (⇧⌘I) is removed from the manifest — a sprout can only close its own side area, not the area the panel is in, so the command did nothing — cost if wrong: add it back with a Croft method.
