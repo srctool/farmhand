@@ -21,6 +21,8 @@ export interface Graft {
   lines(projectId: string, file: string): Promise<Lines | null>;
   /** Asks Croft to open the file's diff; `false` when nothing opened it. */
   openDiff(projectId: string, file: string): Promise<boolean>;
+  /** Asks Croft to open the file itself in Tend; `false` when nothing opened it. */
+  openFile(projectId: string, file: string): Promise<boolean>;
   /** Asks Croft to open all these files for review; `false` when nothing opened them. */
   openReview(projectId: string, files: readonly string[]): Promise<boolean>;
 }
@@ -76,6 +78,13 @@ export function graftFrom(peer: Peer): Graft {
       const r = (await peer.request("openers.open", {
         uri: `croft://local/${projectId}/${file}`,
         preferSprout: "srctool.graft",
+      })) as { opened: boolean };
+      return r.opened;
+    },
+    async openFile(projectId, file) {
+      const r = (await peer.request("openers.open", {
+        uri: `croft://local/${projectId}/${file}`,
+        preferSprout: "srctool.tend",
       })) as { opened: boolean };
       return r.opened;
     },

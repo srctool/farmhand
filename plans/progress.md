@@ -298,3 +298,10 @@ Ruling: Review in Graft is shown before the Croft that carries it is released �
 Ruling: the draft is held by the sidecar in memory, one per window — companion views get no saveState/restoreState, and nothing typed should reach the disk — cost if wrong: a draft is lost when the sidecar restarts.
 - 2026-12-25 release workflow (the user: Windows and Linux installers beside macOS): the workflow already built all three; it now builds Linux on Ubuntu 22.04, links the C runtime into the Windows sidecar, and also runs on pull requests that touch the packaging. Fixed: on Windows (no `HOME`) the sidecar found no default profile or sessions. Ready for PM.
 Ruling: x64 only for Windows and Linux, as before — no arm64 machine to check them on and Croft's installers for them are not out — cost if wrong: arm64 users cannot install Farmhand until a matrix row is added.
+
+- 2026-12-26 Autopilot to the next release approved by the maintainer (merges up to `main`, the tag and publishing; picks are recorded here). Filed Farmhand's needs on Croft as srctool/croft#314.
+- 2026-12-26 M2-3 (#23) and "Open in Tend" (#22): the Tend instruction, two switches, mirrored commands, and the row button.
+
+Ruling: mirroring shell commands to Tend is off until the user turns it on, though FR-23 reads as on — a command's output can hold secrets, any sprout may listen to the topic, and Tend has no mirror tab yet — cost if wrong: flip one default.
+Ruling: Farmhand cannot ask whether Tend is on (Tend provides no interface), so the instruction says to use `tend_*` tools only if they are available — cost if wrong: add the check when Croft offers one.
+Ruling: the `tend_run` row shows "In Tend" instead of an "Open in Tend" button — no plugin API focuses another sprout's terminal, and the old button did nothing — cost if wrong: the button returns with such a method.

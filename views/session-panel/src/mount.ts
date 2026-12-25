@@ -36,6 +36,12 @@ export function mount(
         return void callbacks.pickFolder().then((f) => (f ? controller.addFolder(f) : undefined));
       case "open-diff":
         return void controller.openDiff(t?.dataset.path ?? "");
+      case "open-file":
+        return void controller.openFile(t?.dataset.path ?? "");
+      case "tend-run":
+        return void controller.setTend({ runInTend: (t as HTMLInputElement).checked });
+      case "tend-mirror":
+        return void controller.setTend({ mirror: (t as HTMLInputElement).checked });
       case "review-all":
         return void controller.reviewAll();
       case "show-log":

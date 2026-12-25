@@ -6,3 +6,4 @@ export * from "./commands.js";
 export * from "./helper.js";
 export * from "./panel.js";
 export * from "./sessions.js";
+export * from "./tend.js";

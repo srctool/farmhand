@@ -152,11 +152,13 @@ test("FR-5 plans and tasks are checklists, done items struck through, one living
   assert.match(html, /<li class="done"><s>one<\/s><\/li><li class="">two<\/li>/);
 });
 
-test("the Tend row offers Open in Tend", () => {
+test("FR-23 a run through Tend is marked as in Tend, under the name Claude Code gives the tool", () => {
   const t = replay([
-    { kind: "toolUse", id: "t9", name: "tend_run", input: {}, summary: "pnpm dev" },
+    { kind: "toolUse", id: "t9", name: "mcp__croft__tend_run", input: {}, summary: "pnpm dev" },
   ]);
-  assert.match(render({ ...base(), transcript: t }), /Open in Tend/);
+  const html = render({ ...base(), transcript: t });
+  assert.match(html, /<span class="chip">In Tend<\/span>/);
+  assert.doesNotMatch(html, /open-tend/, "Croft has no way to focus Tend's terminal");
 });
 
 // US-3 / FR-6: permission card.
@@ -593,6 +595,7 @@ function fakeGraft(there: boolean) {
         return true;
       },
       openReview: async () => true,
+      openFile: async () => true,
     },
   };
 }

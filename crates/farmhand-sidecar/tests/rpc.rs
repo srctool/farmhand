@@ -2682,3 +2682,92 @@ async fn fr_26_a_draft_of_the_wrong_shape_or_size_is_refused_and_the_old_one_kep
     assert_eq!(read["draft"]["text"], "keep me");
     let _ = std::fs::remove_dir_all(&host.storage);
 }
+
+/// Every argument the fake `claude` was started with, as one text.
+fn recorded_args(storage: &Path) -> String {
+    std::fs::read_to_string(storage.join("record.txt")).unwrap_or_default()
+}
+
+/// FR-23: with Run in Tend on (the default) a chat is told to use Tend's tools; off, it is not.
+#[tokio::test]
+async fn fr_23_the_tend_instruction_follows_the_run_in_tend_setting() {
+    for on in [true, false] {
+        let mut host = ready_recording("simple-reply", &[]).await;
+        let settings = host
+            .request("farmhand.tend.set", json!({"runInTend": on}))
+            .await
+            .outcome
+            .expect("set");
+        assert_eq!(settings, json!({"runInTend": on, "mirror": false}));
+        host.request("farmhand.chat.start", start_params(&std::env::temp_dir()))
+            .await
+            .outcome
+            .expect("start");
+        host.until(is_state("idle")).await;
+        assert_eq!(recorded_args(&host.storage).contains("tend_"), on);
+        let _ = std::fs::remove_dir_all(&host.storage);
+    }
+}
+
+/// FR-23: with mirroring on, a finished shell command is published for Tend; off, it is not.
+#[tokio::test]
+async fn fr_23_a_finished_shell_command_is_published_only_while_mirroring_is_on() {
+    for on in [true, false] {
+        let mut host = ready("tool-edit-bash", &[]).await;
+        host.request("farmhand.tend.set", json!({"mirror": on}))
+            .await
+            .outcome
+            .expect("set");
+        let root = std::env::temp_dir();
+        let chat = host
+            .request("farmhand.chat.start", start_params(&root))
+            .await
+            .outcome
+            .expect("start")["chatId"]
+            .clone();
+        host.until(is_state("idle")).await;
+        let mirrored: Vec<&Value> = host
+            .published
+            .iter()
+            .filter(|(t, _)| t == "srctool.farmhand.agent.command")
+            .map(|(_, v)| v)
+            .collect();
+        if on {
+            assert_eq!(
+                mirrored,
+                [&json!({"agent": "Claude Code", "chat": {"id": chat},
+                         "command": "echo hello-farmhand", "cwd": root.display().to_string(),
+                         "output": "hello-farmhand"})],
+                "the Edit call is not a command"
+            );
+        } else {
+            assert!(mirrored.is_empty(), "{mirrored:?}");
+        }
+        let _ = std::fs::remove_dir_all(&host.storage);
+    }
+}
+
+/// FR-23: both settings survive a restart.
+#[tokio::test]
+async fn fr_23_the_tend_settings_are_saved() {
+    let mut first = ready_recording("simple-reply", &[]).await;
+    let storage = first.storage.clone();
+    two_profiles_on_disk(&storage);
+    first
+        .request(
+            "farmhand.tend.set",
+            json!({"runInTend": false, "mirror": true}),
+        )
+        .await
+        .outcome
+        .expect("set");
+    drop(first);
+    let mut second = sidecar_at(&storage, None).await;
+    let settings = second
+        .request("farmhand.tend.settings", json!({}))
+        .await
+        .outcome
+        .expect("read");
+    assert_eq!(settings, json!({"runInTend": false, "mirror": true}));
+    let _ = std::fs::remove_dir_all(&storage);
+}

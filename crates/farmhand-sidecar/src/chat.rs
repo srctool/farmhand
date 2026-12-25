@@ -49,6 +49,13 @@ pub enum ChatState {
 /// What the runner tells the RPC layer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Notice {
+    /// A shell command finished and is to be shown in Tend (FR-23).
+    Command {
+        chat_id: ChatId,
+        command: String,
+        cwd: String,
+        output: String,
+    },
     Event {
         chat_id: ChatId,
         event: ChatEvent,

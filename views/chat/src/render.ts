@@ -180,9 +180,7 @@ function tool(e: Entry & { type: "tool" }, s: ViewState): string {
   const row = `<div class="tool-row" role="button" tabindex="0" data-action="toggle-tool" data-id="${escapeHtml(e.id)}" data-status="${status}" aria-expanded="${open}">${
     open ? "▾" : "▸"
   } <strong>${escapeHtml(e.name)}</strong> <span class="input">${escapeHtml(e.summary)}</span> <span class="result">${escapeHtml(e.result?.summary ?? "")}</span>${
-    e.name === "tend_run"
-      ? `<button data-action="open-tend" data-id="${escapeHtml(e.id)}">Open in Tend</button>`
-      : ""
+    e.name.endsWith("tend_run") ? `<span class="chip">In Tend</span>` : ""
   }${rowDiff(e.id, s)}</div>`;
   if (!open) return row;
   const out = e.result?.output ?? "";

@@ -39,6 +39,7 @@ async function main(app: HTMLElement): Promise<void> {
     const { chats } = await host.call<{ chats: { chatId: string }[] }>("farmhand.chat.running", {});
     await controller.show(chats[0]?.chatId ?? null);
   }
+  await controller.loadTend();
   await follow().catch(() => null);
   await subscribe(croft, ["chat.state"], () => void follow().catch(() => null));
 }

@@ -11,6 +11,9 @@ import {
   type Connector,
   type Host,
   PanelMethods,
+  type SetTendParams,
+  TendMethods,
+  type TendSettings,
 } from "@srctool/farmhand-protocol";
 import { type Graft, insideRoot } from "@srctool/farmhand-shared";
 
@@ -35,7 +38,11 @@ export interface PanelState {
   chatId: string | null;
   folders: Section<ChatFolders>;
   outputs: Section<OutputFile[]>;
-  /** Why the last diff did not open. */
+  /** Whether Graft answers, so names open diffs and the review button shows. */
+  graft: boolean;
+  /** FR-23's switches; `null` until the sidecar has answered. */
+  tend: TendSettings | null;
+  /** Why the last diff or file did not open. */
   openError: string | null;
   context: Section<ChatContext>;
   connectors: Section<Connector[]>;
@@ -56,6 +63,8 @@ export class PanelController {
     chatId: null,
     folders: loading,
     outputs: loading,
+    graft: false,
+    tend: null,
     openError: null,
     context: loading,
     connectors: loading,
@@ -153,23 +162,56 @@ export class PanelController {
     const graft = this.graft;
     if (!graft || files.length === 0) return;
     try {
-      if (!(await graft.available())) return;
       const project = await graft.project();
       if (!project || gen !== this.generation) return;
       this.project = project.id;
+      const listed = files.map((f) => ({ ...f, inProject: insideRoot(project.root, f.path) }));
+      this.set({ outputs: { status: "ready", value: listed } });
+      const up = await graft.available();
+      if (gen !== this.generation) return;
+      this.set({ graft: up });
+      if (!up) return;
       const counted = await Promise.all(
-        files.map(async (f, i) => {
-          const inProject = insideRoot(project.root, f.path);
+        listed.map(async (f, i) => {
           const lines =
-            inProject && i < COUNTED
-              ? await graft.lines(project.id, inProject).catch(() => null)
+            f.inProject && i < COUNTED
+              ? await graft.lines(project.id, f.inProject).catch(() => null)
               : null;
-          return { ...f, inProject, adds: lines?.adds ?? null, dels: lines?.dels ?? null };
+          return { ...f, adds: lines?.adds ?? null, dels: lines?.dels ?? null };
         }),
       );
       if (gen === this.generation) this.set({ outputs: { status: "ready", value: counted } });
     } catch {
       // Graft is a help, not a need: the plain list stays.
+    }
+  }
+
+  /** FR-18 "Open file in Tend". */
+  async openFile(file: string): Promise<void> {
+    if (!this.graft || !this.project) return;
+    try {
+      const opened = await this.graft.openFile(this.project, file);
+      this.set({ openError: opened ? null : "Nothing could open that file." });
+    } catch (e) {
+      this.set({ openError: message(e) });
+    }
+  }
+
+  /** FR-23: reads the two switches. */
+  async loadTend(): Promise<void> {
+    try {
+      this.set({ tend: await this.host.call<TendSettings>(TendMethods.settings, {}) });
+    } catch {
+      // Without them the section is not shown; the rest of the panel is unaffected.
+    }
+  }
+
+  async setTend(change: SetTendParams): Promise<void> {
+    try {
+      this.set({ tend: await this.host.call<TendSettings>(TendMethods.set, change) });
+    } catch {
+      // Paints the saved value again, so the box never claims what was not saved.
+      this.set({ tend: this.state.tend });
     }
   }
 
