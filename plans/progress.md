@@ -313,3 +313,8 @@ Ruling: "Show or Hide the Session Panel" (⇧⌘I) is removed from the manifest 
 Ruling: the view, not the sidecar, calls `companions.show`/`hide` — Croft keeps a companion with the project the calling view is in — cost if wrong: move the call to `mode.set`.
 Ruling: moving to the companion leaves it beside Farmhand, and keeping it beside another sprout is the rail's keep-open — no plugin API does either (srctool/croft#314) — cost if wrong: add the call when Croft has it.
 Ruling: **Open workbench** only closes the companion, and the user picks Farmhand in the dock — same missing API — cost if wrong: same.
+- 2026-12-26 Profiles menu built (FR-19, FR-31, FR-32): the profile methods had no screen.
+
+Ruling: F10 is Croft's pickers run by the sidecar, not a settings page of Farmhand's own — Croft's Settings page takes buttons only — cost if wrong: build a view and keep the methods.
+Ruling: profiles get no icon from the menu (FR-19 names one) — the lists work without it — cost if wrong: one more question when adding.
+Ruling: `~/` in a typed config folder is expanded to the home folder, as a shell does for `CLAUDE_CONFIG_DIR=~/…` — cost if wrong: the keychain entry for that folder is not found and the profile asks to sign in.
