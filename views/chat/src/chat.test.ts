@@ -621,3 +621,76 @@ test("FR-18 without Graft an edit row has no Open diff", async () => {
   await new Promise((r) => setImmediate(r));
   assert.doesNotMatch(render(c.state), /open-diff/);
 });
+
+/** A sidecar that keeps one draft, as the real one does. */
+function draftHost() {
+  const calls: Array<[string, unknown]> = [];
+  let draft: unknown = null;
+  const host: ChatHost = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      calls.push([method, params]);
+      if (method === "farmhand.chat.draft") {
+        const save = (params as { save?: unknown }).save;
+        if (save !== undefined) draft = save;
+        return (save === undefined ? { draft } : {}) as T;
+      }
+      if (method === "farmhand.chat.start") return { chatId: "chat-1", sessionId: "s1" } as T;
+      if (method === "farmhand.chat.send") return { chatId: "chat-9" } as T;
+      if (method === "farmhand.sessions.get")
+        return { events: [{ kind: "user", text: "earlier", attachments: [] }], total: 1 } as T;
+      return {} as T;
+    },
+  };
+  return { host, calls };
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 5));
+
+test("FR-26 the next view opens the same chat with the same draft", async () => {
+  const { host, calls } = draftHost();
+  const first = new ChatController({ ...OPTS, host, draftDelay: 0 });
+  first.setDraft("go");
+  await first.send();
+  first.setDraft("half a thought");
+  first.attachFile("src/a.ts");
+  await tick();
+
+  const next = new ChatController({ ...OPTS, root: "/other", host, draftDelay: 0 });
+  await next.takeDraft();
+  assert.equal(next.chatId, "chat-1");
+  assert.equal(next.state.draft, "half a thought");
+  assert.deepEqual(next.state.attachments, [{ kind: "file", path: "src/a.ts" }]);
+  assert.equal(next.state.pin?.folder, "/p", "the chat keeps its own folder");
+  assert.equal(next.state.transcript.entries.length, 1);
+  calls.length = 0;
+  await next.send();
+  assert.equal(calls[0]?.[0], "farmhand.chat.send");
+});
+
+test("FR-26 a view the user already typed in is not overwritten", async () => {
+  const { host } = draftHost();
+  const first = new ChatController({ ...OPTS, host, draftDelay: 0 });
+  first.setDraft("old");
+  await tick();
+  const next = new ChatController({ ...OPTS, host, draftDelay: 0 });
+  next.setDraft("new");
+  await next.takeDraft();
+  assert.equal(next.state.draft, "new");
+});
+
+test("FR-8 a message in a resumed session continues it instead of starting another", async () => {
+  const { host, calls } = draftHost();
+  const c = new ChatController({ ...OPTS, host });
+  await c.open({ sessionId: "s7" });
+  c.setDraft("more");
+  await c.send();
+  const sent = calls.find(([m]) => m === "farmhand.chat.send");
+  assert.deepEqual(sent?.[1], {
+    sessionId: "s7",
+    root: "/p",
+    profileId: "personal",
+    message: { text: "more", attachments: [], mentions: [] },
+  });
+  assert.equal(c.chatId, "chat-9");
+  assert.ok(!calls.some(([m]) => m === "farmhand.chat.start"));
+});

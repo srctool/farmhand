@@ -4,10 +4,12 @@
 /** The chat view's state and its calls to the sidecar (FR-3 to FR-7, FR-12). */
 
 import {
+  type ChatDraft,
   type ChatEvent,
   type ChatHost,
   type ChatStateEvent,
   type CommandId,
+  DRAFT_METHOD,
   ErrorCodes,
   type PermissionAnswer,
   type ProfileStatusEvent,
@@ -33,6 +35,8 @@ export interface Options {
   signInCommand: string;
   title?: string;
   graft?: Graft;
+  /** How long typing settles before the draft is kept, in ms. */
+  draftDelay?: number;
 }
 
 /** The tools whose row can show a diff. */
@@ -52,10 +56,13 @@ function errorCode(e: unknown): string | undefined {
 export class ChatController {
   state: ViewState;
   chatId: string | null = null;
+  /** The Claude Code session of this chat; with no `chatId` yet, the one a message resumes. */
+  private sessionId: string | null = null;
+  private keeping: ReturnType<typeof setTimeout> | null = null;
   private listeners = new Set<(s: ViewState) => void>();
   /** The open project, once Graft was found; `null` means no diffs here. */
   private graftProject: Promise<{ id: string; root: string } | null> | null = null;
-  private readonly o: Options;
+  private o: Options;
   private knownPaths = new Set<string>();
   /** What the page should focus after the next paint: set by a command, taken by `mount`. */
   focusRequest: "prompt" | "find" | null = null;
@@ -92,6 +99,46 @@ export class ChatController {
   private set(change: Partial<ViewState>): void {
     this.state = { ...this.state, ...change };
     for (const l of this.listeners) l(this.state);
+    if ("draft" in change || "attachments" in change) this.keepDraft();
+  }
+
+  /** FR-26: gives the sidecar what the other mode's view needs to carry on. */
+  private keepDraft(): void {
+    if (this.keeping) clearTimeout(this.keeping);
+    this.keeping = setTimeout(() => {
+      this.keeping = null;
+      const save: ChatDraft = {
+        chatId: this.chatId,
+        sessionId: this.sessionId,
+        profileId: this.o.profileId,
+        profileName: this.o.profileName,
+        signInCommand: this.o.signInCommand,
+        root: this.o.root,
+        text: this.state.draft,
+        attachments: this.state.attachments ?? [],
+      };
+      // Only the handover depends on it: a failed save must not disturb the chat.
+      void this.o.host.call(DRAFT_METHOD, { save }).catch(() => undefined);
+    }, this.o.draftDelay ?? 300);
+  }
+
+  /** FR-26: a new view starts where the last one stopped, unless the user was faster. */
+  async takeDraft(): Promise<void> {
+    let kept: ChatDraft | null;
+    try {
+      kept = (await this.o.host.call<{ draft: ChatDraft | null }>(DRAFT_METHOD, {})).draft;
+    } catch {
+      return;
+    }
+    if (!kept || this.chatId || this.sessionId || this.state.draft) return;
+    if (!kept.sessionId && !kept.text && kept.attachments.length === 0) return;
+    // A chat is pinned to its profile and folder, whatever this view was opened with.
+    const { profileId, profileName, signInCommand, root } = kept;
+    this.o = { ...this.o, profileId, profileName, signInCommand, root };
+    this.set({ pin: { profile: profileName, folder: root } });
+    if (kept.sessionId) await this.open({ sessionId: kept.sessionId });
+    this.chatId = kept.chatId;
+    this.set({ draft: kept.text, attachments: kept.attachments });
   }
 
   setDraft(draft: string): void {
@@ -151,6 +198,8 @@ export class ChatController {
 
   /** Opens an existing session: shows its past events while they load. */
   async open(chatKey: { sessionId: string }): Promise<void> {
+    this.chatId = null;
+    this.sessionId = chatKey.sessionId;
     this.set({ loading: true });
     try {
       const got = await this.o.host.call<{ events: ChatEvent[]; total: number }>(
@@ -162,6 +211,7 @@ export class ChatController {
       );
       this.set({ transcript: replay(got.events), loading: false, diffs: new Map() });
       void this.markDiffs();
+      this.keepDraft();
     } catch (e) {
       this.set({ loading: false, blocker: this.blockerFor(e) });
     }
@@ -178,7 +228,15 @@ export class ChatController {
   private async deliver(message: UserMessage): Promise<void> {
     this.lastMessage = message;
     try {
-      if (this.chatId === null) {
+      if (this.chatId === null && this.sessionId !== null) {
+        const sent = await this.o.host.call<{ chatId: string }>("farmhand.chat.send", {
+          sessionId: this.sessionId,
+          root: this.o.root,
+          profileId: this.o.profileId,
+          message,
+        });
+        this.chatId = sent.chatId;
+      } else if (this.chatId === null) {
         const started = await this.o.host.call<{ chatId: string; sessionId: string }>(
           "farmhand.chat.start",
           {
@@ -188,9 +246,11 @@ export class ChatController {
           },
         );
         this.chatId = started.chatId;
+        this.sessionId = started.sessionId;
       } else {
         await this.o.host.call("farmhand.chat.send", { chatId: this.chatId, message });
       }
+      this.keepDraft();
     } catch (e) {
       // Keep what the user wrote: a refused send must not lose the message.
       // A refused image says why (too big, not an image) and stays removable.

@@ -69,6 +69,7 @@ async function main(app: HTMLElement): Promise<void> {
         }
       },
     );
+    await controller.takeDraft();
     // What Croft keeps when the view is frozen: the chat to open again.
     croft.handle("lifecycle.saveState", () => ({ state: { chatId: controller.chatId } }));
   }
