@@ -6,7 +6,7 @@ These instructions apply to every agent (Claude Code, Cursor, Copilot, …) and 
 
 ## 1. Design docs are the source of truth
 
-The design is written **before** code, in the author's notes (the Obsidian vault "Software Engineer", `projects/farmhand/`). Until a mirror exists in this repository, **read the vault; never edit it**. If a note is missing or out of date, say so and stop.
+The design is written **before** code, in the author's notes (the Obsidian vault "Software Engineer", `projects/farmhand/`). The notes are mirrored into [`docs/design/`](docs/design/00%20-%20Overview.md) by `scripts/sync-design-docs.py`: **read them there; never edit `docs/design/` by hand**, and never edit the vault. If a note is missing or out of date, say so and stop.
 
 Before any task, read:
 1. `00 - Overview.md`: scope and Done-when.
@@ -38,14 +38,14 @@ Croft's git model applies to every sprout; the wording follows Bloom's `AGENTS.m
 3. **Ledger** `plans/progress.md`: one line per state change, plus `Ruling:` lines (`what — why — cost if wrong`).
 4. **Worktrees:** every task runs in its **own git worktree** on its own branch, cut from the **milestone branch** (`milestone/m<n>`, see 8), **inside the repository** under `.worktree/` (git-ignored): `git worktree add -b <type>/<task-id>-<slug> .worktree/<task-id>-<slug> origin/milestone/m<n>`. Never outside the repository. Nothing is edited or committed in the main checkout, and nothing is committed directly to `milestone/*`, `develop` or `main`.
 5. **Commits** on the task's branch: Conventional Commits, `git commit -s`, one per task unless asked otherwise.
-6. **Pull requests:** when the task is done and the checks pass, push the branch and open a **pull request to the milestone branch**: what changed, real test output, rulings, `Closes #<issue>`. The user reviews and merges.
+6. **Pull requests:** when the task is done and the checks pass, push the branch and open a **pull request to the milestone branch**: what changed, real test output, rulings, `Closes #<issue>`. The user reviews and merges, except that the Project Manager squash-merges a task PR into a milestone branch once its CI is green (the user's standing go-ahead).
 7. **Clean up after every merge:** remove the task's worktree (`git worktree remove <path>`), delete its local and remote branch, and fast-forward the local milestone branch (`git fetch`). The main checkout stays on `develop`. No merged worktree is left behind.
 8. **Branches:** the milestone branch is where the work happens, `develop` is where it is tested, and `main` changes only when a release is published.
    - **`milestone/m<n>`**: cut from `develop` when the milestone starts. Task PRs are **squash-merged** into it. Don't stack a task branch on another unmerged task branch.
    - **`develop`**: the default branch. When a milestone is done, one PR merges `milestone/m<n>` into `develop` with a **merge commit**, then the milestone branch is deleted.
    - **`main`**: one PR merges `develop` into `main` with a **merge commit** when a release is published; the tag goes on that merge commit.
    - Milestone branches are merged into `develop`, and `main` is updated, only on the user's go-ahead.
-9. **Roles:** Developers implement and test. Git and GitHub work (commit, push, PR, CI, conflicts, merge, board, cleanup) is done by the Project Manager session. Nothing is merged without the user's explicit go-ahead.
+9. **Roles:** Developers implement and test. Git and GitHub work (commit, push, PR, CI, conflicts, merge, board, cleanup) is done by the Project Manager session. Nothing is merged without the user's explicit go-ahead. The one standing go-ahead is the squash-merge of a green task PR into a milestone branch (6); merges into `develop` or `main`, releases, tags, force-pushes, rebases and review-comment fixes each need the user's own yes.
 
 ## 4. Testing rules
 
@@ -55,7 +55,16 @@ Croft's git model applies to every sprout; the wording follows Bloom's `AGENTS.m
 
 ## 5. Commands
 
-Not yet fixed: the scaffold task (M0) sets the Rust and TypeScript commands and records them here.
+| Task | Command |
+|---|---|
+| Rust checks | `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` |
+| TypeScript | `pnpm install`, `pnpm lint`, `pnpm -r build` |
+| Licences | `cargo deny check licenses bans sources` |
+| Sync the design docs | `scripts/sync-design-docs.py --src <vault>/projects/farmhand` (or set `$FARMHAND_DESIGN_DOCS`) |
+| Check they are current | `scripts/sync-design-docs.py --check` |
+| Flags spike (real `claude`) | `spikes/m0-2-flags.sh` |
+
+Before reporting a task done, all checks pass; report real output, failures included.
 
 ## 6. Code conventions
 
@@ -67,5 +76,5 @@ Not yet fixed: the scaffold task (M0) sets the Rust and TypeScript commands and 
 
 | | |
 |---|---|
-| Milestone | **M0 Spikes**: scaffold and spikes, not started |
-| Next | plan M0 in `plans/M0.md`, then the scaffold task |
+| Milestone | **M2 Panel and integrations**, released as 0.1.0 with M0, M1 and M4; hand checks in `plans/release-checks.md` |
+| Next | What the hand checks find; M3's handoff (#34); Croft's follow-ups (srctool/croft#314) |

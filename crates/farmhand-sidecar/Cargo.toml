@@ -1,0 +1,38 @@
+[package]
+name = "farmhand-sidecar"
+description = "Farmhand's sidecar: JSON-RPC over stdio, chat lifecycle, the permission bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "farmhand-sidecar"
+path = "src/main.rs"
+
+[dependencies]
+farmhand-core = { path = "../farmhand-core" }
+# Permission answers are JSON values; no derive macros (MIT OR Apache-2.0).
+serde_json = "1.0"
+# Plugin API v0, by git tag: Croft doesn't publish to crates.io before 1.0 (Apache-2.0).
+# v0.8.0 matches the manifest's `api = "^0.8"`; `on_initialized` (the helper starts at login) came with v0.7.
+croft-protocol = { git = "https://github.com/srctool/croft", tag = "v0.8.0" }
+srctool-sprout = { git = "https://github.com/srctool/croft", tag = "v0.8.0" }
+# The SDK is async; one thread is enough for a sidecar (MIT).
+tokio = { version = "1.54", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+# Croft sends a program's output as base64 (MIT OR Apache-2.0).
+base64 = "0.22"
+
+[dev-dependencies]
+# Playing the host over an in-memory pipe, as Croft's own SDK tests do (MIT OR Apache-2.0).
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+tokio = { version = "1.54", features = ["io-util", "macros", "rt", "time"] }
+tokio-util = { version = "0.7", features = ["codec"] }

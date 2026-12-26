@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["crates/farmhand-core", "crates/farmhand-sidecar", "crates/fake-claude"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+repository = "https://github.com/srctool/farmhand"
+authors = ["Farmhand contributors"]
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"

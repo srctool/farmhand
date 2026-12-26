@@ -1,0 +1,19 @@
+[package]
+name = "fake-claude"
+description = "A test binary that behaves like `claude -p --output-format stream-json` by replaying a recorded session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "fake-claude"
+path = "src/main.rs"
