@@ -1,7 +1,7 @@
 # Farmhand's manifest. Reference: Croft's Plugin Model; essentials in docs/design/05 - Development.md.
 id = "srctool.farmhand"
 name = "Farmhand"
-version = "0.0.0"
+version = "0.1.0"
 api = "^0.8"
 license = "MPL-2.0"
 icon = "icon.svg"

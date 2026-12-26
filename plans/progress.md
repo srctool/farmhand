@@ -318,3 +318,7 @@ Ruling: **Open workbench** only closes the companion, and the user picks Farmhan
 Ruling: F10 is Croft's pickers run by the sidecar, not a settings page of Farmhand's own — Croft's Settings page takes buttons only — cost if wrong: build a view and keep the methods.
 Ruling: profiles get no icon from the menu (FR-19 names one) — the lists work without it — cost if wrong: one more question when adding.
 Ruling: `~/` in a typed config folder is expanded to the home folder, as a shell does for `CLAUDE_CONFIG_DIR=~/…` — cost if wrong: the keychain entry for that folder is not found and the profile asks to sign in.
+- 2026-12-26 Release 0.1.0 prepared: version, changelog, hand checks. The tag waits for Croft to build srctool/croft#314 (Wiki: Farmhand's needs are built there first).
+
+Ruling: the first release is 0.1.0, not the Roadmap's 0.2 for M2 — nothing was released before, so there is no 0.1 to follow — cost if wrong: the next tag corrects the number.
+Ruling: no Intel Mac or Arm Windows and Linux build in 0.1.0 — not asked for, and no one can check them — cost if wrong: add a matrix row and release again.

@@ -1,6 +1,6 @@
 {
   "name": "@srctool/farmhand-sessions",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Farmhand's sessions view",
   "license": "MPL-2.0",
   "type": "module",

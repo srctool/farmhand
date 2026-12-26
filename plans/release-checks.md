@@ -2,6 +2,15 @@
 
 Each needs a real Croft, a real Claude Code or another operating system, which CI does not have.
 
+## First run on a real Croft
+- [ ] The `.sprout` for this machine installs after the unsigned warning, and Farmhand opens (#71, #72).
+- [ ] A chat starts and streams; the same session resumes with `claude --resume <id>` in a terminal (AC-1).
+- [ ] A chat started in the terminal appears in the list within 2 seconds (AC-2).
+- [ ] **Allow once** on a command runs it once, and the next one asks again (AC-3).
+- [ ] Two chats run at once; the waiting one is marked, the dock shows a badge and a notification arrives (AC-7).
+- [ ] After a restart of the Mac, the helper starts at login when it is turned on in Croft (#72).
+- [ ] Smoke test with the Personal and Work accounts (#73).
+
 ## Run in Tend
 - [ ] With Tend installed, ask a chat to run a long command (for example `flutter run`): it shows in a Tend terminal tab and stops from there (AC-6).
 - [ ] Turn "Run builds and tests in Tend" off: a new chat runs commands itself.
