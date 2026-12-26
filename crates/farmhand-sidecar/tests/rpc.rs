@@ -2904,7 +2904,8 @@ fn yes(confirmed: bool) -> Value {
 #[tokio::test]
 async fn fr_19_the_menu_adds_a_profile_for_a_folder_under_home() {
     let mut host = ready("simple-reply", &[]).await;
-    let folder = host.storage.join("home/.claude-work");
+    // Joined part by part: Windows would keep a written "/" and the paths would differ.
+    let folder = host.storage.join("home").join(".claude-work");
     std::fs::create_dir_all(&folder).expect("folder");
     manage(
         &mut host,
