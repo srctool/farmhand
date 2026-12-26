@@ -18,6 +18,6 @@ The first release. Farmhand is a chat with your own Claude Code inside Croft. It
 
 Not in this release:
 
-- The companion needs a Croft newer than plugin API 0.8.1. It stays beside Farmhand unless you keep it open from the rail, and coming back to the workbench is a click on Farmhand in the dock.
+- The companion needs a Croft with `companions.dock`, which is newer than the 0.8.1 release. Older ones show a message and the chat stays in the workbench.
 - Handoff between chats.
 - A build for Intel Macs, or for Windows and Linux on Arm.

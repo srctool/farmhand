@@ -322,3 +322,8 @@ Ruling: `~/` in a typed config folder is expanded to the home folder, as a shell
 
 Ruling: the first release is 0.1.0, not the Roadmap's 0.2 for M2 — nothing was released before, so there is no 0.1 to follow — cost if wrong: the next tag corrects the number.
 Ruling: no Intel Mac or Arm Windows and Linux build in 0.1.0 — not asked for, and no one can check them — cost if wrong: add a matrix row and release again.
+- 2026-12-26 Croft built srctool/croft#314 (srctool/croft#321, on its `milestone/tend-needs`, unreleased). Farmhand's two modes use `companions.dock` and `companions.openWorkbench`; 0.1.0 goes ahead.
+
+Ruling: 0.1.0 does not wait for a Croft release that serves the two methods — Wiki asked that Croft build them first, which it has, and `companions.show` was already unreleased — cost if wrong: the modes can only be checked on a Croft built from source.
+Ruling: no fallback to `companions.show` on a Croft without `dock` — only unreleased builds have the one without the other — cost if wrong: the message instead of a companion on such a build.
+Ruling: `api` stays `^0.8` and `CROFT_TAG` v0.8.1, although Croft has 0.9 on a milestone branch — Croft has not released it, and Farmhand follows — cost if wrong: 0.1.0 is refused by a Croft with API 0.9, and a 0.1.1 widens the range.
