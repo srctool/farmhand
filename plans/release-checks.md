@@ -18,3 +18,10 @@ Each needs a real Croft, a real Claude Code or another operating system, which C
 - [ ] **Open workbench** in the companion closes it; pick Farmhand in the dock and it has the companion's draft and chat.
 - [ ] The companion's menu at the top lists this project's chats, and **New chat** starts one.
 - [ ] Switch to another field while a chat is open in each mode: each field keeps its own chat (AC-8).
+
+## Profiles
+- [ ] Settings › Farmhand › **Profiles…** (and the same item in the Farmhand menu) adds a Work profile for `~/.claude-work`; the list shows only Work's chats, and a new chat writes into that folder (AC-4).
+- [ ] **Sign in again** signs that profile in (FR-22).
+- [ ] Rename and remove work; removing leaves the folder and its chats.
+- [ ] Turn Remote Control on for a profile, and keep-awake; both are still on after Croft restarts (FR-31, FR-32).
+- [ ] Settings › Farmhand lists the integration rows for Graft, Tend and Greenhouse (#24).

@@ -53,6 +53,8 @@ struct Host {
     /// Every `events.publish` the sidecar made: (topic, payload).
     published: Vec<(String, Value)>,
     responses: Vec<Response>,
+    /// What the user will answer to the next `ui.quickPick`, `ui.input` or `ui.confirm`, in order.
+    answers: std::collections::VecDeque<Value>,
     storage: PathBuf,
 }
 
@@ -74,6 +76,12 @@ impl Host {
                     "switchers.setItems" | "switchers.setCurrent" | "ui.badge" | "ui.notify" => {
                         self.published.push((r.method.clone(), params.clone()));
                         Value::Null
+                    }
+                    "ui.quickPick" | "ui.input" | "ui.confirm" => {
+                        self.published.push((r.method.clone(), params.clone()));
+                        self.answers
+                            .pop_front()
+                            .expect("an answer for each question")
                     }
                     "events.publish" => {
                         self.published.push((
@@ -140,6 +148,7 @@ fn start(config: Config) -> Host {
         next_id: 0,
         published: Vec::new(),
         responses: Vec::new(),
+        answers: Default::default(),
         storage: std::env::temp_dir().join(format!(
             "farmhand-rpc-test-{}-{}",
             std::process::id(),
@@ -2844,5 +2853,148 @@ async fn fr_26_the_draft_keeps_its_surface_and_scroll_position() {
         .outcome
         .expect("read");
     assert_eq!(read, json!({"draft": draft}));
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+/// Runs the Profiles menu (UI spec F10) with the user's answers, and waits for it to end.
+async fn manage(host: &mut Host, answers: &[Value]) {
+    host.answers = answers.iter().cloned().collect();
+    host.published.clear();
+    host.request("commands.execute", json!({"id": "farmhand.manageProfiles"}))
+        .await
+        .outcome
+        .expect("run");
+    // The menu ends by saying which profile is shown, whatever was done in it.
+    host.until(|t, _| t == "srctool.farmhand.profile.changed")
+        .await;
+    assert!(
+        host.answers.is_empty(),
+        "questions not asked: {:?}",
+        host.answers
+    );
+}
+
+async fn profile_names(host: &mut Host) -> Vec<String> {
+    let list = host
+        .request("farmhand.profiles.list", json!({}))
+        .await
+        .outcome
+        .expect("list");
+    list["profiles"]
+        .as_array()
+        .expect("profiles")
+        .iter()
+        .map(|p| p["name"].as_str().unwrap_or("").to_owned())
+        .collect()
+}
+
+fn pick(id: &str) -> Value {
+    json!({"ids": [id]})
+}
+
+fn text(value: &str) -> Value {
+    json!({"value": value})
+}
+
+fn yes(confirmed: bool) -> Value {
+    json!({"confirmed": confirmed})
+}
+
+/// FR-19, AC-4: a second profile can be added, with the folder written the way a shell takes it.
+#[tokio::test]
+async fn fr_19_the_menu_adds_a_profile_for_a_folder_under_home() {
+    let mut host = ready("simple-reply", &[]).await;
+    // Joined part by part: Windows would keep a written "/" and the paths would differ.
+    let folder = host.storage.join("home").join(".claude-work");
+    std::fs::create_dir_all(&folder).expect("folder");
+    manage(
+        &mut host,
+        &[pick("add"), text("Work"), text("~/.claude-work")],
+    )
+    .await;
+    let list = host
+        .request("farmhand.profiles.list", json!({}))
+        .await
+        .outcome
+        .expect("list");
+    assert_eq!(list["profiles"][1]["name"], "Work");
+    assert_eq!(list["profiles"][1]["folder"], folder.display().to_string());
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+/// FR-19: a dismissed question changes nothing; a folder that isn't there is said, not saved.
+#[tokio::test]
+async fn fr_19_the_menu_adds_nothing_when_dismissed_or_wrong() {
+    let mut host = ready("simple-reply", &[]).await;
+    manage(&mut host, &[json!({"ids": null})]).await;
+    manage(&mut host, &[pick("add"), json!({"value": null})]).await;
+    manage(&mut host, &[pick("add"), text("Work"), text("~/nowhere")]).await;
+    assert!(
+        host.published
+            .iter()
+            .any(|(t, v)| t == "ui.notify" && v["level"] == "error"),
+        "{:?}",
+        host.published
+    );
+    assert_eq!(profile_names(&mut host).await.len(), 1);
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+/// FR-19: rename, and remove only after a yes.
+#[tokio::test]
+async fn fr_19_the_menu_renames_and_removes_a_profile() {
+    let mut host = ready("simple-reply", &[]).await;
+    std::fs::create_dir_all(host.storage.join("home/.claude-work")).expect("folder");
+    manage(
+        &mut host,
+        &[pick("add"), text("Work"), text("~/.claude-work")],
+    )
+    .await;
+    let id = host
+        .request("farmhand.profiles.list", json!({}))
+        .await
+        .outcome
+        .expect("list")["profiles"][1]["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let row = pick(&format!("profile:{id}"));
+    manage(&mut host, &[row.clone(), pick("rename"), text("Client")]).await;
+    assert_eq!(profile_names(&mut host).await[1], "Client");
+    manage(&mut host, &[row.clone(), pick("remove"), yes(false)]).await;
+    assert_eq!(profile_names(&mut host).await.len(), 2);
+    manage(&mut host, &[row, pick("remove"), yes(true)]).await;
+    assert_eq!(profile_names(&mut host).await.len(), 1);
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+/// FR-31, FR-32: Remote Control per profile and keep-awake have their switches here.
+#[tokio::test]
+async fn fr_31_the_menu_turns_remote_control_and_keep_awake_on() {
+    let mut host = ready("simple-reply", &[]).await;
+    // Opening the menu saves the default profile's row.
+    manage(&mut host, &[json!({"ids": null})]).await;
+    let id = host
+        .request("farmhand.profiles.list", json!({}))
+        .await
+        .outcome
+        .expect("list")["current"]
+        .as_str()
+        .expect("current")
+        .to_owned();
+    manage(&mut host, &[pick(&format!("profile:{id}")), pick("remote")]).await;
+    let remote = host
+        .request("farmhand.remote.status", json!({}))
+        .await
+        .outcome
+        .expect("status");
+    assert_eq!(remote["profiles"][0]["enabled"], true);
+    manage(&mut host, &[pick("awake")]).await;
+    let helper = host
+        .request("farmhand.helper.status", json!({}))
+        .await
+        .outcome
+        .expect("status");
+    assert_eq!(helper["keepAwake"], true);
     let _ = std::fs::remove_dir_all(&host.storage);
 }

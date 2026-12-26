@@ -8,6 +8,8 @@
 //! Profiles and the session list live here too; their settings are kept in the sprout's storage folder.
 //! Chat context, compact, outputs and connectors read what the runner saw (`Shared`).
 
+mod manage;
+
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -1085,10 +1087,18 @@ impl App {
 
     /// `commands.execute`: the host ran one of Farmhand's commands (a menu item or a key). The views
     /// do the work, so it is handed to them as an event.
-    pub async fn commands_execute(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+    pub async fn commands_execute(
+        self: Arc<Self>,
+        ctx: Context,
+        params: Value,
+    ) -> Result<Value, RpcError> {
         let id = params["id"].as_str().ok_or_else(|| invalid("id"))?;
         if !id.starts_with("farmhand.") {
             return Err(invalid("id"));
+        }
+        if id == "farmhand.manageProfiles" {
+            tokio::spawn(async move { self.manage_profiles(ctx).await });
+            return Ok(Value::Null);
         }
         // Both views hear ⌥⌘I; only the one in use may act on it (FR-26).
         let args = if id == "farmhand.switchMode" {

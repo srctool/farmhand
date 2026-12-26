@@ -19,6 +19,7 @@ export const COMMANDS = [
     keybinding: "mod+alt+i",
     part: "chat",
   },
+  { id: "farmhand.manageProfiles", title: "Profiles…", keybinding: null, part: "chat" },
 ] as const;
 
 export type CommandId = (typeof COMMANDS)[number]["id"];
