@@ -27,7 +27,7 @@ permissions:
 
 env:
   # The Croft CLI that validates the packed folder; moves with the `api` in sprout.toml.
-  CROFT_TAG: v0.8.0
+  CROFT_TAG: v0.8.1
   # Read only by the Windows target (see the note at the top).
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
 
