@@ -17,6 +17,13 @@ export type Blocker =
   | { code: typeof ErrorCodes.signedOut; profile: string; command: string }
   | { code: typeof ErrorCodes.profileFolderMissing; folder: string };
 
+export interface RowDiff {
+  /** The path inside the open project. */
+  file: string;
+  adds: number | null;
+  dels: number | null;
+}
+
 export interface ViewState {
   title: string;
   run: RunState | "none";
@@ -25,11 +32,22 @@ export interface ViewState {
   /** Set when the process ended without finishing a turn. */
   exited: { stderrTail: string[] } | null;
   loading: boolean;
+  /** FR-26: which surface this is; left out, there is no mode button. */
+  surface?: "workbench" | "companion";
+  /** The companion's picker: chats of this project. */
+  chats?: { id: string; label: string }[];
+  /** The session shown, `null` for a chat not started. */
+  current?: string | null;
+  modeError?: string | null;
   /** Tool rows the user expanded. */
   expanded: ReadonlySet<string>;
   /** Tool results shown in full. */
   showAll: ReadonlySet<string>;
   draft: string;
+  /** Edit rows whose file Graft can show (FR-18), by tool-use id. */
+  diffs?: Map<string, RowDiff>;
+  /** Why the last diff did not open. */
+  diffError?: string | null;
   /** What the chat is pinned to (FR-27), shown on its tab. */
   pin?: { profile: string; folder: string };
   find: FindState;
@@ -62,15 +80,36 @@ const RUN_LABEL: Record<RunState | "none", string> = {
 
 export function render(s: ViewState): string {
   const banner = blocker(s.blocker, s.signingIn);
-  return `<header><h2 data-action="rename" title="Double-click to rename">${escapeHtml(s.title)}</h2>${
+  const title =
+    s.surface === "companion"
+      ? picker(s)
+      : `<h2 data-action="rename" title="Double-click to rename">${escapeHtml(s.title)}</h2>`;
+  const mode = s.surface
+    ? `<button data-action="switch-mode">${s.surface === "companion" ? "Open workbench" : "Move to companion"}</button>`
+    : "";
+  const modeError = s.modeError
+    ? `<p class="error" role="alert">${escapeHtml(s.modeError)}</p>`
+    : "";
+  return `<header>${title}${
     RUN_LABEL[s.run] ? `<span class="chip">${RUN_LABEL[s.run]}</span>` : ""
   }${
     s.pin
       ? `<span class="chip pin" title="${escapeHtml(s.pin.folder)}">${escapeHtml(s.pin.profile)} · ${escapeHtml(folderName(s.pin.folder))}</span>`
       : ""
-  }<button data-action="menu" aria-haspopup="menu" aria-label="More">⋯</button></header>${banner}${findBar(s)}<div class="messages" aria-live="polite">${
+  }${mode}<button data-action="menu" aria-haspopup="menu" aria-label="More">⋯</button></header>${modeError}${banner}${findBar(s)}<div class="messages" aria-live="polite">${
     s.loading ? skeleton() : entries(s)
   }</div>${s.exited ? exited(s.exited.stderrTail) : ""}${promptBox(s, banner !== "")}`;
+}
+
+/** The companion's header: the session list, collapsed to one menu (FR-26). */
+function picker(s: ViewState): string {
+  const options = (s.chats ?? [])
+    .map(
+      (c) =>
+        `<option value="${escapeHtml(c.id)}"${c.id === s.current ? " selected" : ""}>${escapeHtml(c.label)}</option>`,
+    )
+    .join("");
+  return `<select data-pick aria-label="Chat"><option value="">New chat</option>${options}</select>`;
 }
 
 /** The messages, with those that hold the search marked and the current one flagged. */
@@ -153,16 +192,24 @@ function entry(e: Entry, s: ViewState): string {
   }
 }
 
+function rowDiff(id: string, s: ViewState): string {
+  const d = s.diffs?.get(id);
+  if (!d) return "";
+  const counts =
+    d.adds === null || d.dels === null
+      ? ""
+      : `<span class="adds">+${d.adds}</span> <span class="dels">−${d.dels}</span> `;
+  return `${counts}<button data-action="open-diff" data-id="${escapeHtml(id)}">Open diff</button>`;
+}
+
 function tool(e: Entry & { type: "tool" }, s: ViewState): string {
   const open = s.expanded.has(e.id);
   const status = e.result === null ? "running" : e.result.ok ? "ok" : "failed";
   const row = `<div class="tool-row" role="button" tabindex="0" data-action="toggle-tool" data-id="${escapeHtml(e.id)}" data-status="${status}" aria-expanded="${open}">${
     open ? "▾" : "▸"
   } <strong>${escapeHtml(e.name)}</strong> <span class="input">${escapeHtml(e.summary)}</span> <span class="result">${escapeHtml(e.result?.summary ?? "")}</span>${
-    e.name === "tend_run"
-      ? `<button data-action="open-tend" data-id="${escapeHtml(e.id)}">Open in Tend</button>`
-      : ""
-  }</div>`;
+    e.name.endsWith("tend_run") ? `<span class="chip">In Tend</span>` : ""
+  }${rowDiff(e.id, s)}</div>`;
   if (!open) return row;
   const out = e.result?.output ?? "";
   const full = s.showAll.has(e.id) || out.length <= OUTPUT_LIMIT;
@@ -176,6 +223,9 @@ function permission(e: Entry & { type: "permission" }): string {
 }
 
 function promptBox(s: ViewState, blocked: boolean): string {
+  const diffError = s.diffError
+    ? `<p class="error" role="alert">${escapeHtml(s.diffError)}</p>`
+    : "";
   const running = s.run === "running" || s.run === "starting" || s.run === "waiting";
   const files = s.attachments ?? [];
   const chips = files.length
@@ -199,7 +249,7 @@ function promptBox(s: ViewState, blocked: boolean): string {
         )
         .join("")}</ul>`
     : "";
-  return `<footer>${menu}${error}${chips}<textarea aria-label="Message" rows="2" ${blocked ? "disabled" : ""}>${escapeHtml(s.draft)}</textarea>${
+  return `<footer>${diffError}${menu}${error}${chips}<textarea aria-label="Message" rows="2" ${blocked ? "disabled" : ""}>${escapeHtml(s.draft)}</textarea>${
     running
       ? '<button data-action="stop" aria-label="Stop">Stop</button>'
       : `<button data-action="send" class="primary" ${blocked || (!s.draft.trim() && files.length === 0) ? "disabled" : ""}>Send</button>`

@@ -2,7 +2,7 @@
 
 Farmhand is [Croft](https://github.com/srctool/croft)'s agent chat sprout: a chat with your own **Claude Code**. Every chat is a normal Claude Code session that resumes in the terminal; personal and work **profiles** are Claude Code config folders; a session panel shows environment, context, connectors and outputs; builds the agent starts run visibly in Tend. Farmhand never stores a credential.
 
-> **Status:** M0 Spikes. Nothing runs yet. Farmhand builds against Croft's plugin API v0 and runs on the fake host until Croft's L2.
+> **Status:** 0.1.0, the first release, needs Claude Code 2.x and Croft with plugin API 0.8. The files are unsigned. What is in it and what is not: [`CHANGELOG.md`](CHANGELOG.md).
 
 - Design: [`docs/design/`](docs/design/00%20-%20Overview.md) (mirrored from the author's notes)
 - Plans and spike findings: [`plans/`](plans/)

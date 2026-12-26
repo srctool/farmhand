@@ -152,11 +152,13 @@ test("FR-5 plans and tasks are checklists, done items struck through, one living
   assert.match(html, /<li class="done"><s>one<\/s><\/li><li class="">two<\/li>/);
 });
 
-test("the Tend row offers Open in Tend", () => {
+test("FR-23 a run through Tend is marked as in Tend, under the name Claude Code gives the tool", () => {
   const t = replay([
-    { kind: "toolUse", id: "t9", name: "tend_run", input: {}, summary: "pnpm dev" },
+    { kind: "toolUse", id: "t9", name: "mcp__croft__tend_run", input: {}, summary: "pnpm dev" },
   ]);
-  assert.match(render({ ...base(), transcript: t }), /Open in Tend/);
+  const html = render({ ...base(), transcript: t });
+  assert.match(html, /<span class="chip">In Tend<\/span>/);
+  assert.doesNotMatch(html, /open-tend/, "Croft has no way to focus Tend's terminal");
 });
 
 // US-3 / FR-6: permission card.
@@ -357,7 +359,7 @@ test("FR-24 Stop runs the chat's stop, and Focus the Prompt asks the page to foc
   assert.equal(c.command("farmhand.stop"), true);
   assert.equal(c.command("farmhand.focusPrompt"), true);
   assert.equal(c.focusRequest, "prompt");
-  assert.equal(c.command("farmhand.newChat"), false, "the shell's, not the chat's");
+  assert.equal(c.command("farmhand.resumeChat"), false, "it needs a chat to be picked first");
 });
 
 test("FR-24 ↑ in an empty prompt puts the last message back to edit, and not over a draft", () => {
@@ -578,4 +580,301 @@ test("AC-13 a sign-in that does not finish says so and offers another try", asyn
   const html = render(c.state);
   assert.match(html, /The sign-in did not finish/);
   assert.doesNotMatch(html, /sign-in-again"[^>]*disabled/);
+});
+
+function fakeGraft(there: boolean) {
+  const opened: [string, string][] = [];
+  return {
+    opened,
+    graft: {
+      available: async () => there,
+      project: async () => ({ id: "p1", root: "/p" }),
+      lines: async () => ({ adds: 2, dels: 1 }),
+      openDiff: async (project: string, file: string) => {
+        opened.push([project, file]);
+        return true;
+      },
+      openReview: async () => true,
+      openFile: async () => true,
+    },
+  };
+}
+
+const edit = (c: ChatController, id: string, path: string) => {
+  c.onEvent({ kind: "toolUse", id, name: "Edit", input: { file_path: path }, summary: path });
+  c.onEvent({ kind: "toolResult", id, ok: true, summary: "done", output: "" });
+};
+
+test("FR-18 an edit row shows Graft's counts and opens the file's diff", async () => {
+  const { graft, opened } = fakeGraft(true);
+  const c = new ChatController({ ...OPTS, host: fakeHost().host, graft });
+  edit(c, "t1", "/p/src/a.ts");
+  edit(c, "t2", "/elsewhere/b.ts");
+  await new Promise((r) => setImmediate(r));
+  const html = render(c.state);
+  assert.match(html, /class="adds">\+2<.*class="dels">−1<.*data-action="open-diff" data-id="t1"/);
+  assert.doesNotMatch(html, /data-action="open-diff" data-id="t2"/);
+  await c.openDiff("t1");
+  assert.deepEqual(opened, [["p1", "src/a.ts"]]);
+});
+
+test("FR-18 without Graft an edit row has no Open diff", async () => {
+  const c = new ChatController({ ...OPTS, host: fakeHost().host, graft: fakeGraft(false).graft });
+  edit(c, "t1", "/p/a.ts");
+  await new Promise((r) => setImmediate(r));
+  assert.doesNotMatch(render(c.state), /open-diff/);
+});
+
+/** A sidecar that keeps one draft, as the real one does. */
+function draftHost() {
+  const calls: Array<[string, unknown]> = [];
+  let draft: unknown = null;
+  const host: ChatHost = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      calls.push([method, params]);
+      if (method === "farmhand.chat.draft") {
+        const save = (params as { save?: unknown }).save;
+        if (save !== undefined) draft = save;
+        return (save === undefined ? { draft } : {}) as T;
+      }
+      if (method === "farmhand.chat.start") return { chatId: "chat-1", sessionId: "s1" } as T;
+      if (method === "farmhand.chat.send") return { chatId: "chat-9" } as T;
+      if (method === "farmhand.sessions.get")
+        return { events: [{ kind: "user", text: "earlier", attachments: [] }], total: 1 } as T;
+      return {} as T;
+    },
+  };
+  return { host, calls };
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 5));
+
+test("FR-26 the next view opens the same chat with the same draft", async () => {
+  const { host, calls } = draftHost();
+  const first = new ChatController({ ...OPTS, host, draftDelay: 0 });
+  first.setDraft("go");
+  await first.send();
+  first.setDraft("half a thought");
+  first.attachFile("src/a.ts");
+  await tick();
+
+  const next = new ChatController({ ...OPTS, root: "/other", host, draftDelay: 0 });
+  await next.takeDraft();
+  assert.equal(next.chatId, "chat-1");
+  assert.equal(next.state.draft, "half a thought");
+  assert.deepEqual(next.state.attachments, [{ kind: "file", path: "src/a.ts" }]);
+  assert.equal(next.state.pin?.folder, "/p", "the chat keeps its own folder");
+  assert.equal(next.state.transcript.entries.length, 1);
+  calls.length = 0;
+  await next.send();
+  assert.equal(calls[0]?.[0], "farmhand.chat.send");
+});
+
+test("FR-26 a view the user already typed in is not overwritten", async () => {
+  const { host } = draftHost();
+  const first = new ChatController({ ...OPTS, host, draftDelay: 0 });
+  first.setDraft("old");
+  await tick();
+  const next = new ChatController({ ...OPTS, host, draftDelay: 0 });
+  next.setDraft("new");
+  await next.takeDraft();
+  assert.equal(next.state.draft, "new");
+});
+
+test("FR-8 a message in a resumed session continues it instead of starting another", async () => {
+  const { host, calls } = draftHost();
+  const c = new ChatController({ ...OPTS, host });
+  await c.open({ sessionId: "s7" });
+  c.setDraft("more");
+  await c.send();
+  const sent = calls.find(([m]) => m === "farmhand.chat.send");
+  assert.deepEqual(sent?.[1], {
+    sessionId: "s7",
+    root: "/p",
+    profileId: "personal",
+    message: { text: "more", attachments: [], mentions: [] },
+  });
+  assert.equal(c.chatId, "chat-9");
+  assert.ok(!calls.some(([m]) => m === "farmhand.chat.start"));
+});
+
+/** A host with two profiles and two chats of the project. */
+function profiledHost(current = "p2") {
+  const calls: Array<[string, unknown]> = [];
+  const host: ChatHost = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      calls.push([method, params]);
+      if (method === "farmhand.profiles.list")
+        return {
+          profiles: [
+            { id: "p1", name: "Personal", folder: null },
+            { id: "p2", name: "Work", folder: "/w" },
+          ],
+          current,
+        } as T;
+      if (method === "farmhand.sessions.list")
+        return { sessions: [{ id: "s9", title: "Fix the bug" }], cursor: null } as T;
+      if (method === "farmhand.sessions.get") return { events: [], total: 0 } as T;
+      if (method === "farmhand.chat.start") return { chatId: "chat-2", sessionId: "s2" } as T;
+      return {} as T;
+    },
+  };
+  return { host, calls };
+}
+const params = (calls: Array<[string, unknown]>, method: string) =>
+  calls.filter(([m]) => m === method).map(([, p]) => p as Record<string, unknown>);
+
+test("FR-24 New Chat empties the chat and starts the next one with the profile now shown", async () => {
+  const { host, calls } = profiledHost();
+  const c = new ChatController({ host, ...OPTS });
+  await c.open({ sessionId: "s1" });
+  c.onEvent({ kind: "user", text: "old", attachments: [] });
+  assert.equal(c.command("farmhand.newChat"), true);
+  await c.newChat();
+  assert.equal(c.state.transcript.entries.length, 0);
+  assert.equal(c.state.pin?.profile, "Work");
+  c.setDraft("hello");
+  await c.send();
+  assert.equal(params(calls, "farmhand.chat.start")[0]?.["profileId"], "p2");
+});
+
+test("FR-24 resuming an archived chat reads it with the profile it belongs to", async () => {
+  const { host, calls } = profiledHost();
+  const c = new ChatController({ host, ...OPTS });
+  await c.open({ sessionId: "s1", profileId: "p1" });
+  assert.equal(params(calls, "farmhand.sessions.get")[0]?.["profileId"], "p1");
+  assert.equal(c.state.pin?.profile, "Personal");
+});
+
+test("FR-24 Resume a Chat… offers this project's chats and opens the one picked", async () => {
+  const { host, calls } = profiledHost();
+  const c = new ChatController({ host, ...OPTS });
+  const offered: unknown[] = [];
+  await c.pickChat(async (items) => {
+    offered.push(...items);
+    return "s9";
+  });
+  assert.deepEqual(offered, [{ id: "s9", label: "Fix the bug" }]);
+  assert.equal(params(calls, "farmhand.sessions.get")[0]?.["id"], "s9");
+  const before = calls.length;
+  await c.pickChat(async () => null);
+  assert.equal(params(calls.slice(before), "farmhand.sessions.get").length, 0, "dismissed");
+});
+
+test("FR-24 a reply to the chat left behind does not take over the new one", async () => {
+  let release = (): void => undefined;
+  const held = new Promise<unknown>((r) => {
+    release = () => r(null);
+  });
+  const { host } = profiledHost();
+  const slow: ChatHost = {
+    async call<T>(method: string, p?: unknown): Promise<T> {
+      if (method === "farmhand.chat.start") await held;
+      return host.call<T>(method, p);
+    },
+  };
+  const c = new ChatController({ host: slow, ...OPTS });
+  c.setDraft("first");
+  const sending = c.send();
+  await c.newChat();
+  release();
+  await sending;
+  assert.equal(c.chatId, null);
+});
+
+/** A sidecar that keeps one draft, as the real one does, and a list of running chats. */
+function modeHost() {
+  let draft: unknown = null;
+  const calls: string[] = [];
+  const host: ChatHost = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      calls.push(method);
+      if (method === "farmhand.chat.draft") {
+        const save = (params as { save?: unknown }).save;
+        if (!save) return { draft } as T;
+        draft = save;
+        return {} as T;
+      }
+      if (method === "farmhand.chat.start") return { chatId: "chat-1", sessionId: "s1" } as T;
+      if (method === "farmhand.sessions.get") return { events: [], total: 0 } as T;
+      if (method === "farmhand.chat.running")
+        return { chats: [{ chatId: "chat-1", sessionId: "s1", state: "running" }] } as T;
+      if (method === "farmhand.sessions.list")
+        return { sessions: [{ id: "s1", title: "Fix <it>" }], cursor: null } as T;
+      return {} as T;
+    },
+  };
+  return { host, calls };
+}
+const modes = (log: string[]) => ({
+  show: async () => void log.push("show"),
+  hide: async () => void log.push("hide"),
+});
+
+test("FR-26 AC-9 the chat, draft and scroll go to the companion and come back", async () => {
+  const { host } = modeHost();
+  const log: string[] = [];
+  const bench = new ChatController({ host, ...OPTS, surface: "workbench", modes: modes(log) });
+  bench.setDraft("go");
+  await bench.send();
+  bench.setDraft("half a thought");
+  bench.scroll = () => 420;
+  await bench.switchMode();
+  assert.deepEqual(log, ["show"]);
+
+  const side = new ChatController({ host, ...OPTS, surface: "companion", modes: modes(log) });
+  await side.takeOver();
+  assert.equal(side.chatId, "chat-1");
+  assert.equal(side.state.draft, "half a thought");
+  assert.equal(side.state.run, "running");
+  assert.equal(side.scrollRequest, 420);
+  side.setDraft("finished");
+  await side.switchMode();
+  assert.deepEqual(log, ["show", "hide"]);
+
+  await bench.takeOver();
+  assert.equal(bench.state.draft, "finished");
+  assert.equal(bench.chatId, "chat-1");
+});
+
+test("FR-26 a view does not take over its own draft", async () => {
+  const { host } = modeHost();
+  const c = new ChatController({ host, ...OPTS, surface: "workbench", modes: modes([]) });
+  c.setDraft("mine");
+  await c.switchMode();
+  c.setDraft("newer");
+  await c.takeOver();
+  assert.equal(c.state.draft, "newer");
+});
+
+test("FR-26 a Croft that cannot show the companion says so, and the chat stays", async () => {
+  const { host } = modeHost();
+  const c = new ChatController({
+    host,
+    ...OPTS,
+    surface: "workbench",
+    modes: {
+      show: async () => {
+        throw new Error("not served");
+      },
+      hide: async () => undefined,
+    },
+  });
+  await c.switchMode();
+  assert.match(render(c.state), /role="alert">This Croft can&#39;t show the companion/);
+});
+
+test("FR-26 the companion has a chat picker and the way back; the workbench only the button", async () => {
+  const { host } = modeHost();
+  const side = new ChatController({ host, ...OPTS, surface: "companion", modes: modes([]) });
+  await side.loadChats();
+  await side.open({ sessionId: "s1" });
+  const html = render(side.state);
+  assert.match(html, /<select data-pick[^>]*><option value="">New chat<\/option>/);
+  assert.match(html, /<option value="s1" selected>Fix &lt;it&gt;<\/option>/);
+  assert.match(html, /data-action="switch-mode">Open workbench</);
+  const bench = new ChatController({ host, ...OPTS, surface: "workbench", modes: modes([]) });
+  const page = render(bench.state);
+  assert.doesNotMatch(page, /data-pick/);
+  assert.match(page, /data-action="switch-mode">Move to companion</);
 });

@@ -9,11 +9,11 @@ import { render } from "./render.js";
 
 export interface Callbacks {
   copy(text: string): void;
-  openTend(toolUseId: string): void;
 }
 
 export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): ChatController {
   const controller = new ChatController(options);
+  controller.scroll = () => document.scrollingElement?.scrollTop ?? 0;
   const paint = () => {
     const box = el.querySelector("textarea");
     const focused = box === document.activeElement;
@@ -38,6 +38,12 @@ export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): 
       next.focus();
       if (caret !== null) next.setSelectionRange(caret, caret);
     }
+    // Only once the transcript is there to scroll in.
+    const top = controller.scrollRequest;
+    if (top !== null && !controller.state.loading && document.scrollingElement) {
+      document.scrollingElement.scrollTop = top;
+      controller.scrollRequest = null;
+    }
   };
   // The find box keeps focus across repaints while you type in it.
   let findHadFocus = false;
@@ -47,6 +53,11 @@ export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): 
   void beforePaint;
   controller.subscribe(paint);
   void controller.loadCommands();
+  el.addEventListener("change", (e) => {
+    if (!(e.target instanceof HTMLSelectElement) || !e.target.matches("[data-pick]")) return;
+    const id = e.target.value;
+    void (id ? controller.open({ sessionId: id }) : controller.newChat());
+  });
   // A pasted image attaches (UI spec › Prompt box). Text pastes are left to the browser.
   el.addEventListener("paste", (e) => {
     const images = [...(e.clipboardData?.items ?? [])].filter(
@@ -93,6 +104,8 @@ export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): 
     const t = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-action]") : null;
     const id = t?.dataset.id ?? "";
     switch (t?.dataset.action) {
+      case "switch-mode":
+        return void controller.switchMode();
       case "send":
         return void controller.send();
       case "stop":
@@ -129,8 +142,8 @@ export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): 
         const code = t?.parentElement?.querySelector("code")?.textContent;
         return code ? callbacks.copy(code) : undefined;
       }
-      case "open-tend":
-        return callbacks.openTend(id);
+      case "open-diff":
+        return void controller.openDiff(id);
     }
   });
   return controller;

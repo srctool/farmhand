@@ -29,18 +29,18 @@ dependencies = [
 
 [[package]]
 name = "fake-claude"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "farmhand-core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "farmhand-sidecar"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "base64",
  "croft-protocol",

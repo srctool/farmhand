@@ -1,6 +1,11 @@
 # Releases: a tag `v<semver>` packs one unsigned `.sprout` per target, validates it and
 # attaches it, with SHA256SUMS, to a draft GitHub release that is published by hand. A manual run
-# (workflow_dispatch) does everything except the release and leaves the files as workflow artifacts.
+# (workflow_dispatch) does everything except the release and leaves the files as workflow artifacts,
+# and so does a pull request that touches the packaging.
+#
+# The `.sprout` is the installer: Croft installs the one that matches the machine. Linux is built on
+# Ubuntu 22.04 so the sidecar also starts on older distributions (it needs their glibc or newer);
+# Windows links the C runtime in, so no Visual C++ Redistributable is needed.
 #
 # Unsigned for now: Croft's `sprout` CLI has `dev` and `validate` but no `pack` or `sign`, so
 # scripts/pack-sprout.py packs in Croft's layout and the release notes say the files are unsigned.
@@ -10,13 +15,21 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/pack-sprout.py
+      - scripts/build-views.mjs
+      - sprout.toml
 
 permissions:
   contents: read
 
 env:
   # The Croft CLI that validates the packed folder; moves with the `api` in sprout.toml.
-  CROFT_TAG: v0.8.0
+  CROFT_TAG: v0.8.1
+  # Read only by the Windows target (see the note at the top).
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
 
 jobs:
   pack:
@@ -26,7 +39,7 @@ jobs:
         include:
           - { os: macos-latest, triple: aarch64-apple-darwin }
           - { os: windows-latest, triple: x86_64-pc-windows-msvc }
-          - { os: ubuntu-latest, triple: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04, triple: x86_64-unknown-linux-gnu }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

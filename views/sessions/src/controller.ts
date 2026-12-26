@@ -161,7 +161,8 @@ export class SessionsController {
 
   /** FR-20: switch profile from the list; a running chat keeps its own profile. */
   async switchProfile(id: string): Promise<void> {
-    if (id === this.state.current) return;
+    // The same profile again: its name, or the others, may have changed (the Profiles menu).
+    if (id === this.state.current) return this.load();
     await this.host.call("farmhand.profiles.switch", { id });
     this.state = { ...this.state, current: id };
     await this.load();

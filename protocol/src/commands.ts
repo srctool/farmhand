@@ -14,11 +14,12 @@ export const COMMANDS = [
   { id: "farmhand.focusPrompt", title: "Focus the Prompt", keybinding: "mod+l", part: "chat" },
   { id: "farmhand.findInChat", title: "Find in Chat", keybinding: "mod+f", part: "chat" },
   {
-    id: "farmhand.toggleSessionPanel",
-    title: "Show or Hide the Session Panel",
-    keybinding: "mod+shift+i",
-    part: "session-panel",
+    id: "farmhand.switchMode",
+    title: "Switch Between Workbench and Companion",
+    keybinding: "mod+alt+i",
+    part: "chat",
   },
+  { id: "farmhand.manageProfiles", title: "Profiles…", keybinding: null, part: "chat" },
 ] as const;
 
 export type CommandId = (typeof COMMANDS)[number]["id"];

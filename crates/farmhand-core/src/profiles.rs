@@ -124,6 +124,26 @@ pub struct ProfileSet {
     /// Keep the Mac awake while the background helper runs (FR-32). Off by default; saved with the
     /// other remote settings, never in a profile folder.
     keep_awake: bool,
+    tend: TendSettings,
+}
+
+/// What Farmhand does about Tend (FR-23). Saved with the other settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TendSettings {
+    /// Tell Claude Code to use Tend's tools for builds, runs and logs.
+    pub run_in_tend: bool,
+    /// Publish the other shell commands, once finished, for Tend to show. Off until the user turns
+    /// it on: a command's output can hold secrets, and any sprout may listen.
+    pub mirror: bool,
+}
+
+impl Default for TendSettings {
+    fn default() -> TendSettings {
+        TendSettings {
+            run_in_tend: true,
+            mirror: false,
+        }
+    }
 }
 
 impl ProfileSet {
@@ -268,6 +288,14 @@ impl ProfileSet {
         self.keep_awake
     }
 
+    pub fn tend(&self) -> TendSettings {
+        self.tend
+    }
+
+    pub fn set_tend(&mut self, tend: TendSettings) {
+        self.tend = tend;
+    }
+
     pub fn set_keep_awake(&mut self, on: bool) {
         self.keep_awake = on;
     }
@@ -360,6 +388,8 @@ impl ProfileSet {
             "current": self.current,
             "defaults": self.defaults,
             "keepAwake": self.keep_awake,
+            "runInTend": self.tend.run_in_tend,
+            "mirrorToTend": self.tend.mirror,
             "profiles": self.profiles.iter().map(|p| json!({
                 "id": p.id, "name": p.name, "icon": p.icon, "folder": p.folder, "folders": p.folders,
                 "remote": p.remote, "notify": p.notify, "badge": p.badge,
@@ -419,6 +449,10 @@ impl ProfileSet {
             current,
             defaults,
             keep_awake: v["keepAwake"].as_bool().unwrap_or(false),
+            tend: TendSettings {
+                run_in_tend: v["runInTend"].as_bool().unwrap_or(true),
+                mirror: v["mirrorToTend"].as_bool().unwrap_or(false),
+            },
         }
     }
 }

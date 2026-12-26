@@ -41,6 +41,7 @@ export const PanelMethods = {
   context: "farmhand.chat.context",
   compact: "farmhand.chat.compact",
   connectors: "farmhand.chat.connectors",
+  outputs: "farmhand.chat.outputs",
 } as const;
 
 export const FOLDER_REFUSED = "farmhand-chat-folder-refused";

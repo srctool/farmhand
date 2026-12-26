@@ -11,6 +11,7 @@ export {
   TOPIC_PREFIX,
   topicOf,
 } from "./croft.js";
+export { type Graft, graftFrom, insideRoot, type Lines } from "./graft.js";
 export {
   emptyTabs,
   keepAlive,

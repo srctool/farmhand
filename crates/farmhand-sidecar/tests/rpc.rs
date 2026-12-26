@@ -53,6 +53,8 @@ struct Host {
     /// Every `events.publish` the sidecar made: (topic, payload).
     published: Vec<(String, Value)>,
     responses: Vec<Response>,
+    /// What the user will answer to the next `ui.quickPick`, `ui.input` or `ui.confirm`, in order.
+    answers: std::collections::VecDeque<Value>,
     storage: PathBuf,
 }
 
@@ -74,6 +76,12 @@ impl Host {
                     "switchers.setItems" | "switchers.setCurrent" | "ui.badge" | "ui.notify" => {
                         self.published.push((r.method.clone(), params.clone()));
                         Value::Null
+                    }
+                    "ui.quickPick" | "ui.input" | "ui.confirm" => {
+                        self.published.push((r.method.clone(), params.clone()));
+                        self.answers
+                            .pop_front()
+                            .expect("an answer for each question")
                     }
                     "events.publish" => {
                         self.published.push((
@@ -140,6 +148,7 @@ fn start(config: Config) -> Host {
         next_id: 0,
         published: Vec::new(),
         responses: Vec::new(),
+        answers: Default::default(),
         storage: std::env::temp_dir().join(format!(
             "farmhand-rpc-test-{}-{}",
             std::process::id(),
@@ -2615,4 +2624,377 @@ async fn fr_32_the_keep_awake_setting_survives_a_restart() {
         .expect("status after restart");
     assert_eq!(status, json!({"running": false, "keepAwake": true}));
     let _ = std::fs::remove_dir_all(&storage);
+}
+
+#[tokio::test]
+async fn fr_26_the_draft_one_view_saves_is_what_the_next_view_reads() {
+    let mut host = ready("simple-reply", &[]).await;
+    let none = host
+        .request("farmhand.chat.draft", json!({}))
+        .await
+        .outcome
+        .expect("read");
+    assert_eq!(none, json!({"draft": null}));
+    let draft = json!({
+        "chatId": "chat-1",
+        "sessionId": "11111111-2222-4333-8444-555555555555",
+        "profileId": "personal",
+        "profileName": "Default",
+        "signInCommand": "claude",
+        "root": "/p",
+        "text": "half a thought",
+        "attachments": [{"kind": "file", "path": "src/a.ts"}],
+        "surface": "workbench", "scroll": 0
+    });
+    host.request("farmhand.chat.draft", json!({"save": draft}))
+        .await
+        .outcome
+        .expect("save");
+    let read = host
+        .request("farmhand.chat.draft", json!({}))
+        .await
+        .outcome
+        .expect("read");
+    assert_eq!(read, json!({"draft": draft}));
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+#[tokio::test]
+async fn fr_26_a_draft_of_the_wrong_shape_or_size_is_refused_and_the_old_one_kept() {
+    let mut host = ready("simple-reply", &[]).await;
+    let draft = |text: String, attachments: Value| {
+        json!({
+            "chatId": null, "sessionId": null, "profileId": "personal", "profileName": "Default",
+            "signInCommand": "claude", "root": "/p", "text": text, "attachments": attachments
+        })
+    };
+    let good = draft("keep me".into(), json!([]));
+    host.request("farmhand.chat.draft", json!({"save": good}))
+        .await
+        .outcome
+        .expect("save");
+    for bad in [
+        json!("text"),
+        json!({"text": "no pin", "attachments": []}),
+        draft("x".repeat(200_001), json!([])),
+        draft(String::new(), json!([{"kind": "other", "path": "a"}])),
+    ] {
+        let refused = host
+            .request("farmhand.chat.draft", json!({"save": bad}))
+            .await;
+        assert!(refused.outcome.is_err());
+    }
+    let read = host
+        .request("farmhand.chat.draft", json!({}))
+        .await
+        .outcome
+        .expect("read");
+    assert_eq!(read["draft"]["text"], "keep me");
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+/// Every argument the fake `claude` was started with, as one text.
+fn recorded_args(storage: &Path) -> String {
+    std::fs::read_to_string(storage.join("record.txt")).unwrap_or_default()
+}
+
+/// FR-23: with Run in Tend on (the default) a chat is told to use Tend's tools; off, it is not.
+#[tokio::test]
+async fn fr_23_the_tend_instruction_follows_the_run_in_tend_setting() {
+    for on in [true, false] {
+        let mut host = ready_recording("simple-reply", &[]).await;
+        let settings = host
+            .request("farmhand.tend.set", json!({"runInTend": on}))
+            .await
+            .outcome
+            .expect("set");
+        assert_eq!(settings, json!({"runInTend": on, "mirror": false}));
+        host.request("farmhand.chat.start", start_params(&std::env::temp_dir()))
+            .await
+            .outcome
+            .expect("start");
+        host.until(is_state("idle")).await;
+        assert_eq!(recorded_args(&host.storage).contains("tend_"), on);
+        let _ = std::fs::remove_dir_all(&host.storage);
+    }
+}
+
+/// FR-23: with mirroring on, a finished shell command is published for Tend; off, it is not.
+#[tokio::test]
+async fn fr_23_a_finished_shell_command_is_published_only_while_mirroring_is_on() {
+    for on in [true, false] {
+        let mut host = ready("tool-edit-bash", &[]).await;
+        host.request("farmhand.tend.set", json!({"mirror": on}))
+            .await
+            .outcome
+            .expect("set");
+        let root = std::env::temp_dir();
+        let chat = host
+            .request("farmhand.chat.start", start_params(&root))
+            .await
+            .outcome
+            .expect("start")["chatId"]
+            .clone();
+        host.until(is_state("idle")).await;
+        let mirrored: Vec<&Value> = host
+            .published
+            .iter()
+            .filter(|(t, _)| t == "srctool.farmhand.agent.command")
+            .map(|(_, v)| v)
+            .collect();
+        if on {
+            assert_eq!(
+                mirrored,
+                [&json!({"agent": "Claude Code", "chat": {"id": chat},
+                         "command": "echo hello-farmhand", "cwd": root.display().to_string(),
+                         "output": "hello-farmhand"})],
+                "the Edit call is not a command"
+            );
+        } else {
+            assert!(mirrored.is_empty(), "{mirrored:?}");
+        }
+        let _ = std::fs::remove_dir_all(&host.storage);
+    }
+}
+
+/// FR-23: both settings survive a restart.
+#[tokio::test]
+async fn fr_23_the_tend_settings_are_saved() {
+    let mut first = ready_recording("simple-reply", &[]).await;
+    let storage = first.storage.clone();
+    two_profiles_on_disk(&storage);
+    first
+        .request(
+            "farmhand.tend.set",
+            json!({"runInTend": false, "mirror": true}),
+        )
+        .await
+        .outcome
+        .expect("set");
+    drop(first);
+    let mut second = sidecar_at(&storage, None).await;
+    let settings = second
+        .request("farmhand.tend.settings", json!({}))
+        .await
+        .outcome
+        .expect("read");
+    assert_eq!(settings, json!({"runInTend": false, "mirror": true}));
+    let _ = std::fs::remove_dir_all(&storage);
+}
+
+fn mode_events(host: &Host) -> Vec<Value> {
+    host.published
+        .iter()
+        .filter(|(t, _)| t == "srctool.farmhand.mode.changed")
+        .map(|(_, v)| v.clone())
+        .collect()
+}
+
+/// FR-26: which surface is in use is recorded, and each change is told to the views once.
+#[tokio::test]
+async fn fr_26_the_mode_a_view_reports_is_published_on_change_only() {
+    let mut host = ready("simple-reply", &[]).await;
+    for mode in ["workbench", "companion", "companion", "workbench"] {
+        host.request("farmhand.mode.set", json!({"mode": mode}))
+            .await
+            .outcome
+            .expect("set");
+    }
+    assert_eq!(
+        mode_events(&host),
+        [json!({"mode": "companion"}), json!({"mode": "workbench"})]
+    );
+    let wrong = host
+        .request("farmhand.mode.set", json!({"mode": "sideways"}))
+        .await;
+    assert!(wrong.outcome.is_err());
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+/// FR-26: ⌥⌘I reaches both views, so it says which one has to act: the surface in use.
+#[tokio::test]
+async fn fr_26_the_switch_command_names_the_surface_in_use() {
+    let mut host = ready("simple-reply", &[]).await;
+    for mode in ["workbench", "companion"] {
+        host.request("farmhand.mode.set", json!({"mode": mode}))
+            .await
+            .outcome
+            .expect("set");
+        host.published.clear();
+        host.request("commands.execute", json!({"id": "farmhand.switchMode"}))
+            .await
+            .outcome
+            .expect("run");
+        let sent = host.until(|t, _| t == "srctool.farmhand.command").await;
+        assert_eq!(
+            sent,
+            json!({"id": "farmhand.switchMode", "args": {"from": mode}})
+        );
+    }
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+/// FR-26: the draft also says which surface wrote it and how far the chat was scrolled.
+#[tokio::test]
+async fn fr_26_the_draft_keeps_its_surface_and_scroll_position() {
+    let mut host = ready("simple-reply", &[]).await;
+    let draft = json!({
+        "chatId": null, "sessionId": null, "profileId": "personal", "profileName": "Default",
+        "signInCommand": "claude", "root": "/p", "text": "x", "attachments": [],
+        "surface": "companion", "scroll": 420
+    });
+    host.request("farmhand.chat.draft", json!({"save": draft}))
+        .await
+        .outcome
+        .expect("save");
+    let read = host
+        .request("farmhand.chat.draft", json!({}))
+        .await
+        .outcome
+        .expect("read");
+    assert_eq!(read, json!({"draft": draft}));
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+/// Runs the Profiles menu (UI spec F10) with the user's answers, and waits for it to end.
+async fn manage(host: &mut Host, answers: &[Value]) {
+    host.answers = answers.iter().cloned().collect();
+    host.published.clear();
+    host.request("commands.execute", json!({"id": "farmhand.manageProfiles"}))
+        .await
+        .outcome
+        .expect("run");
+    // The menu ends by saying which profile is shown, whatever was done in it.
+    host.until(|t, _| t == "srctool.farmhand.profile.changed")
+        .await;
+    assert!(
+        host.answers.is_empty(),
+        "questions not asked: {:?}",
+        host.answers
+    );
+}
+
+async fn profile_names(host: &mut Host) -> Vec<String> {
+    let list = host
+        .request("farmhand.profiles.list", json!({}))
+        .await
+        .outcome
+        .expect("list");
+    list["profiles"]
+        .as_array()
+        .expect("profiles")
+        .iter()
+        .map(|p| p["name"].as_str().unwrap_or("").to_owned())
+        .collect()
+}
+
+fn pick(id: &str) -> Value {
+    json!({"ids": [id]})
+}
+
+fn text(value: &str) -> Value {
+    json!({"value": value})
+}
+
+fn yes(confirmed: bool) -> Value {
+    json!({"confirmed": confirmed})
+}
+
+/// FR-19, AC-4: a second profile can be added, with the folder written the way a shell takes it.
+#[tokio::test]
+async fn fr_19_the_menu_adds_a_profile_for_a_folder_under_home() {
+    let mut host = ready("simple-reply", &[]).await;
+    // Joined part by part: Windows would keep a written "/" and the paths would differ.
+    let folder = host.storage.join("home").join(".claude-work");
+    std::fs::create_dir_all(&folder).expect("folder");
+    manage(
+        &mut host,
+        &[pick("add"), text("Work"), text("~/.claude-work")],
+    )
+    .await;
+    let list = host
+        .request("farmhand.profiles.list", json!({}))
+        .await
+        .outcome
+        .expect("list");
+    assert_eq!(list["profiles"][1]["name"], "Work");
+    assert_eq!(list["profiles"][1]["folder"], folder.display().to_string());
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+/// FR-19: a dismissed question changes nothing; a folder that isn't there is said, not saved.
+#[tokio::test]
+async fn fr_19_the_menu_adds_nothing_when_dismissed_or_wrong() {
+    let mut host = ready("simple-reply", &[]).await;
+    manage(&mut host, &[json!({"ids": null})]).await;
+    manage(&mut host, &[pick("add"), json!({"value": null})]).await;
+    manage(&mut host, &[pick("add"), text("Work"), text("~/nowhere")]).await;
+    assert!(
+        host.published
+            .iter()
+            .any(|(t, v)| t == "ui.notify" && v["level"] == "error"),
+        "{:?}",
+        host.published
+    );
+    assert_eq!(profile_names(&mut host).await.len(), 1);
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+/// FR-19: rename, and remove only after a yes.
+#[tokio::test]
+async fn fr_19_the_menu_renames_and_removes_a_profile() {
+    let mut host = ready("simple-reply", &[]).await;
+    std::fs::create_dir_all(host.storage.join("home/.claude-work")).expect("folder");
+    manage(
+        &mut host,
+        &[pick("add"), text("Work"), text("~/.claude-work")],
+    )
+    .await;
+    let id = host
+        .request("farmhand.profiles.list", json!({}))
+        .await
+        .outcome
+        .expect("list")["profiles"][1]["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let row = pick(&format!("profile:{id}"));
+    manage(&mut host, &[row.clone(), pick("rename"), text("Client")]).await;
+    assert_eq!(profile_names(&mut host).await[1], "Client");
+    manage(&mut host, &[row.clone(), pick("remove"), yes(false)]).await;
+    assert_eq!(profile_names(&mut host).await.len(), 2);
+    manage(&mut host, &[row, pick("remove"), yes(true)]).await;
+    assert_eq!(profile_names(&mut host).await.len(), 1);
+    let _ = std::fs::remove_dir_all(&host.storage);
+}
+
+/// FR-31, FR-32: Remote Control per profile and keep-awake have their switches here.
+#[tokio::test]
+async fn fr_31_the_menu_turns_remote_control_and_keep_awake_on() {
+    let mut host = ready("simple-reply", &[]).await;
+    // Opening the menu saves the default profile's row.
+    manage(&mut host, &[json!({"ids": null})]).await;
+    let id = host
+        .request("farmhand.profiles.list", json!({}))
+        .await
+        .outcome
+        .expect("list")["current"]
+        .as_str()
+        .expect("current")
+        .to_owned();
+    manage(&mut host, &[pick(&format!("profile:{id}")), pick("remote")]).await;
+    let remote = host
+        .request("farmhand.remote.status", json!({}))
+        .await
+        .outcome
+        .expect("status");
+    assert_eq!(remote["profiles"][0]["enabled"], true);
+    manage(&mut host, &[pick("awake")]).await;
+    let helper = host
+        .request("farmhand.helper.status", json!({}))
+        .await
+        .outcome
+        .expect("status");
+    assert_eq!(helper["keepAwake"], true);
+    let _ = std::fs::remove_dir_all(&host.storage);
 }

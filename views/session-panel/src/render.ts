@@ -4,7 +4,7 @@
 /** F5 as an HTML string: a pure function of the state, so every state is testable. */
 
 import type { Connector } from "@srctool/farmhand-protocol";
-import type { PanelState, Section } from "./controller.js";
+import type { OutputFile, PanelState, Section } from "./controller.js";
 
 export function escapeHtml(s: string): string {
   return s
@@ -15,8 +15,8 @@ export function escapeHtml(s: string): string {
 }
 
 export function render(s: PanelState): string {
-  if (!s.chatId) return `<div class="empty"><p>Open a chat to see its session.</p></div>`;
-  return `${environment(s)}${context(s)}${connectors(s)}`;
+  if (!s.chatId) return `<div class="empty"><p>Open a chat to see its session.</p></div>${tend(s)}`;
+  return `${environment(s)}${outputs(s)}${context(s)}${connectors(s)}${tend(s)}`;
 }
 
 function placeholder<T>(sec: Section<T>, ready: (v: T) => string): string {
@@ -40,6 +40,47 @@ function environment(s: PanelState): string {
         s.folderError ? `<p class="error" role="alert">${escapeHtml(s.folderError)}</p>` : ""
       }`,
   )}</section>`;
+}
+
+function tend(s: PanelState): string {
+  if (!s.tend) return "";
+  const box = (action: string, on: boolean, label: string) =>
+    `<label><input type="checkbox" data-action="${action}"${on ? " checked" : ""}> ${label}</label>`;
+  return `<section class="tend"><h3>Tend</h3>${box(
+    "tend-run",
+    s.tend.runInTend,
+    "Run builds and tests in Tend",
+  )}${box("tend-mirror", s.tend.mirror, "Send other shell commands and their output to Tend")}</section>`;
+}
+
+function counts(f: OutputFile): string {
+  if (f.adds !== null && f.dels !== null)
+    return `<span class="adds">+${f.adds}</span><span class="dels">−${f.dels}</span>`;
+  return f.created ? `<span class="chip">New</span>` : "";
+}
+
+function outputs(s: PanelState): string {
+  return `<section class="outputs"><h3>Outputs</h3>${placeholder(s.outputs, (files) => {
+    if (files.length === 0) return `<p class="muted">No files changed yet.</p>`;
+    const rows = files
+      .map((f) => {
+        const name = escapeHtml(f.inProject ?? f.path);
+        const label =
+          f.inProject && s.graft
+            ? `<button data-action="open-diff" data-path="${name}">${name}</button>`
+            : `<span class="path">${name}</span>`;
+        const open = f.inProject
+          ? `<button data-action="open-file" data-path="${name}">Open in Tend</button>`
+          : "";
+        return `<li>${label}${counts(f)}${open}</li>`;
+      })
+      .join("");
+    return `<ul>${rows}</ul>${
+      s.graft && files.some((f) => f.inProject)
+        ? `<button data-action="review-all">Review in Graft</button>`
+        : ""
+    }${s.openError ? `<p class="error" role="alert">${escapeHtml(s.openError)}</p>` : ""}`;
+  })}</section>`;
 }
 
 /** The bar's width is clamped: a window can be passed by a turn that is not yet compacted. */

@@ -8,7 +8,10 @@
 //! Profiles and the session list live here too; their settings are kept in the sprout's storage folder.
 //! Chat context, compact, outputs and connectors read what the runner saw (`Shared`).
 
+mod manage;
+
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -76,6 +79,9 @@ pub struct Config {
 
 #[derive(Default)]
 struct Shared {
+    /// What the chat view has not sent, and which chat it is in (FR-26). One per window, in memory
+    /// only: it is for the view that replaces this one, not for the next start.
+    draft: Option<Value>,
     /// Which chat a tool call belongs to: seen in its `toolUse` event.
     tool_chat: HashMap<String, String>,
     /// Per chat: tokens in the window and its size, from the last finished turn.
@@ -92,8 +98,16 @@ struct Shared {
     /// Per profile id: its name and whether it notifies and badges (FH-18). Copied from the
     /// profiles whenever they change, so the notice path never waits on the profiles' lock.
     alerts: HashMap<String, Alerts>,
+    /// The surface in use (FR-26): the companion while it shows, otherwise the workbench.
+    companion: bool,
     /// The number the dock badge was last set to.
     badge: usize,
+    /// Publish finished shell commands for Tend (FR-23); copied from the saved setting.
+    mirror: bool,
+    /// Per chat: its project folder.
+    chat_root: HashMap<String, String>,
+    /// Shell calls still running, by tool call id: their command line.
+    shell_calls: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -185,10 +199,32 @@ fn spawn_pump(rx: Receiver<Notice>, shared: Arc<Mutex<Shared>>, out: UnboundedSe
                 } => {
                     let mut s = lock(&shared);
                     s.tool_chat.insert(id.clone(), chat_id.clone());
+                    if let Some(command) = input["command"].as_str()
+                        && name == "Bash"
+                        && s.mirror
+                    {
+                        s.shell_calls.insert(id.clone(), command.to_owned());
+                    }
                     s.outputs
                         .entry(chat_id.clone())
                         .or_default()
                         .record(name, input, |p| std::path::Path::new(p).exists());
+                }
+                Notice::Event {
+                    chat_id,
+                    event: ChatEvent::ToolResult { id, output, .. },
+                } => {
+                    let mut s = lock(&shared);
+                    if let Some(command) = s.shell_calls.remove(id) {
+                        let cwd = s.chat_root.get(chat_id).cloned().unwrap_or_default();
+                        drop(s);
+                        let _ = out.send(Notice::Command {
+                            chat_id: chat_id.clone(),
+                            command,
+                            cwd,
+                            output: output.clone(),
+                        });
+                    }
                 }
                 Notice::Event {
                     chat_id,
@@ -263,6 +299,57 @@ fn safe_id(id: &str) -> bool {
     id.len() <= 100
         && id.starts_with(|c: char| c.is_ascii_alphanumeric())
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// The longest draft kept, in characters.
+const MAX_DRAFT: usize = 200_000;
+
+/// A view's draft, rebuilt from the fields it may hold; `None` if one is missing or wrong.
+fn draft_of(v: &Value) -> Option<Value> {
+    let short = |name: &str| v[name].as_str().filter(|s| s.len() <= 4096);
+    let id = |name: &str| match &v[name] {
+        Value::Null => Some(Value::Null),
+        Value::String(s) if safe_id(s) => Some(json!(s)),
+        _ => None,
+    };
+    let text = v["text"]
+        .as_str()
+        .filter(|t| t.chars().count() <= MAX_DRAFT)?;
+    let attachments = v["attachments"]
+        .as_array()
+        .filter(|a| a.len() <= 50)?
+        .iter()
+        .map(|a| {
+            let kind = a["kind"]
+                .as_str()
+                .filter(|k| matches!(*k, "file" | "image"))?;
+            let path = a["path"].as_str().filter(|p| p.len() <= 4096)?;
+            Some(json!({"kind": kind, "path": path}))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(json!({
+        "chatId": id("chatId")?,
+        "sessionId": id("sessionId")?,
+        "profileId": short("profileId")?,
+        "profileName": short("profileName")?,
+        "signInCommand": short("signInCommand")?,
+        "root": short("root")?,
+        "text": text,
+        "attachments": attachments,
+        "surface": if v["surface"] == "companion" { "companion" } else { "workbench" },
+        "scroll": v["scroll"].as_u64().unwrap_or(0),
+    }))
+}
+
+/// The user's home folder. Windows sets `USERPROFILE` and usually no `HOME`; Croft passes a sidecar
+/// whichever the system has.
+fn home_from(home: Option<OsString>, user_profile: Option<OsString>) -> PathBuf {
+    [home, user_profile]
+        .into_iter()
+        .flatten()
+        .find(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_default()
 }
 
 /// A field id read from saved state: used in a file the chat's MCP config names, so it is checked.
@@ -518,7 +605,11 @@ impl App {
             .map_err(|e| invalid(&e.to_string()))?;
         spec.mcp_config = Some(config);
         spec.permission_tool = Some(mcp::PERMISSION_TOOL.to_owned());
-        spec.append_system_prompt = Some(mcp::TEND_PROMPT.to_owned());
+        self.load(ctx).await?;
+        spec.append_system_prompt = lock(&self.profiles)
+            .tend()
+            .run_in_tend
+            .then(|| mcp::TEND_PROMPT.to_owned());
         spec.env = self.config.extra_env.clone();
         Ok(spec)
     }
@@ -536,6 +627,7 @@ impl App {
         );
         let spec = self.spec(&ctx, &params, &key, None).await?;
         let profile_of_spec = spec.profile_id.clone();
+        let root_of_spec = spec.root.display().to_string();
         self.ensure_signed_in(spec.profile_id.as_deref())?;
         let (chat, session) = {
             let mut guard = self.manager(claude);
@@ -545,9 +637,11 @@ impl App {
                 .map_err(|e| rpc_error(e.code(), e.to_string()))?
         };
         self.bridge.chat_started(&chat);
-        lock(&self.shared)
-            .chat_profile
-            .insert(chat.clone(), profile_of_spec);
+        {
+            let mut shared = lock(&self.shared);
+            shared.chat_profile.insert(chat.clone(), profile_of_spec);
+            shared.chat_root.insert(chat.clone(), root_of_spec);
+        }
         if let Some(parent) = params["parentId"].as_str().filter(|p| safe_id(p)) {
             lock(&self.meta).set_parent(&session, Some(parent));
             self.persist(&ctx).await;
@@ -603,12 +697,13 @@ impl App {
             .spec(ctx, params, &format!("open-{session}"), pinned_field)
             .await?;
         let profile = spec.profile_id.clone();
+        let root = spec.root.display().to_string();
         let mut guard = self.manager(claude);
         let manager = guard.as_mut().ok_or_else(|| invalid("manager"))?;
         let chat = manager.open(spec, session);
-        lock(&self.shared)
-            .chat_profile
-            .insert(chat.clone(), profile);
+        let mut shared = lock(&self.shared);
+        shared.chat_profile.insert(chat.clone(), profile);
+        shared.chat_root.insert(chat.clone(), root);
         Ok(chat)
     }
 
@@ -666,8 +761,7 @@ impl App {
         self.config
             .home
             .clone()
-            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-            .unwrap_or_default()
+            .unwrap_or_else(|| home_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE")))
     }
 
     /// Reads the saved profiles and session metadata once.
@@ -732,7 +826,11 @@ impl App {
                 )
             })
             .collect();
-        lock(&self.shared).alerts = alerts;
+        let mirror = lock(&self.profiles).tend().mirror;
+        let mut shared = lock(&self.shared);
+        shared.alerts = alerts;
+        shared.mirror = mirror;
+        drop(shared);
         let shared = self.shared.clone();
         let client = ctx.client.clone();
         tokio::spawn(async move { update_badge(&shared, &client).await });
@@ -846,6 +944,64 @@ impl App {
         json!({"helperRunning": running, "profiles": rows})
     }
 
+    fn mode_name(companion: bool) -> &'static str {
+        if companion { "companion" } else { "workbench" }
+    }
+
+    /// `farmhand.mode.set {mode}`: a view says which surface is now in use (FR-26). The view itself
+    /// asks Croft to show or hide the companion: Croft keeps a companion with the view's project.
+    pub async fn mode_set(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        let companion = match params["mode"].as_str() {
+            Some("companion") => true,
+            Some("workbench") => false,
+            _ => return Err(invalid("mode")),
+        };
+        let changed = std::mem::replace(&mut lock(&self.shared).companion, companion) != companion;
+        if changed {
+            let _: Result<Value, _> = ctx
+                .client
+                .call(
+                    "events.publish",
+                    &json!({"topic": "srctool.farmhand.mode.changed",
+                            "payload": {"mode": Self::mode_name(companion)}}),
+                )
+                .await;
+        }
+        Ok(json!({}))
+    }
+
+    fn tend_json(&self) -> Value {
+        let tend = lock(&self.profiles).tend();
+        json!({"runInTend": tend.run_in_tend, "mirror": tend.mirror})
+    }
+
+    /// `farmhand.tend.settings`: what Farmhand does about Tend (FR-23).
+    pub async fn tend_settings(&self, ctx: Context, _params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        Ok(self.tend_json())
+    }
+
+    /// `farmhand.tend.set {runInTend?, mirror?}`: changes what is given; new processes and later
+    /// commands follow it.
+    pub async fn tend_set(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+        self.load(&ctx).await?;
+        let flag = |key: &str| match &params[key] {
+            Value::Null => Ok(None),
+            Value::Bool(b) => Ok(Some(*b)),
+            _ => Err(invalid(key)),
+        };
+        let (run, mirror) = (flag("runInTend")?, flag("mirror")?);
+        {
+            let mut profiles = lock(&self.profiles);
+            let mut tend = profiles.tend();
+            tend.run_in_tend = run.unwrap_or(tend.run_in_tend);
+            tend.mirror = mirror.unwrap_or(tend.mirror);
+            profiles.set_tend(tend);
+        }
+        self.persist(&ctx).await;
+        Ok(self.tend_json())
+    }
+
     /// `farmhand.remote.status`: which profiles have Remote Control on and how each folder is doing.
     pub async fn remote_status(&self, ctx: Context, _params: Value) -> Result<Value, RpcError> {
         self.load(&ctx).await?;
@@ -931,16 +1087,30 @@ impl App {
 
     /// `commands.execute`: the host ran one of Farmhand's commands (a menu item or a key). The views
     /// do the work, so it is handed to them as an event.
-    pub async fn commands_execute(&self, ctx: Context, params: Value) -> Result<Value, RpcError> {
+    pub async fn commands_execute(
+        self: Arc<Self>,
+        ctx: Context,
+        params: Value,
+    ) -> Result<Value, RpcError> {
         let id = params["id"].as_str().ok_or_else(|| invalid("id"))?;
         if !id.starts_with("farmhand.") {
             return Err(invalid("id"));
         }
+        if id == "farmhand.manageProfiles" {
+            tokio::spawn(async move { self.manage_profiles(ctx).await });
+            return Ok(Value::Null);
+        }
+        // Both views hear ⌥⌘I; only the one in use may act on it (FR-26).
+        let args = if id == "farmhand.switchMode" {
+            json!({"from": Self::mode_name(lock(&self.shared).companion)})
+        } else {
+            params["args"].clone()
+        };
         let _: Result<Value, _> = ctx
             .client
             .call(
                 "events.publish",
-                &json!({"topic": "srctool.farmhand.command", "payload": {"id": id, "args": params["args"]}}),
+                &json!({"topic": "srctool.farmhand.command", "payload": {"id": id, "args": args}}),
             )
             .await;
         Ok(Value::Null)
@@ -1436,6 +1606,17 @@ impl App {
         Ok(json!({"files": files}))
     }
 
+    /// `farmhand.chat.draft`: with `save`, keeps it; always without, answers what is kept (FR-26).
+    /// The two modes are two views, and this is how the second starts where the first stopped.
+    pub async fn chat_draft(&self, _ctx: Context, params: Value) -> Result<Value, RpcError> {
+        if let Some(save) = params.get("save") {
+            let draft = draft_of(save).ok_or_else(|| invalid("save"))?;
+            lock(&self.shared).draft = Some(draft);
+            return Ok(json!({}));
+        }
+        Ok(json!({"draft": lock(&self.shared).draft}))
+    }
+
     /// `farmhand.chat.connectors`: the MCP servers the chat's process connected, from its `init` line.
     pub async fn chat_connectors(&self, _ctx: Context, params: Value) -> Result<Value, RpcError> {
         let chat = params["chatId"].as_str().ok_or_else(|| invalid("chatId"))?;
@@ -1728,6 +1909,9 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     route!("farmhand.profiles.switch", profiles_switch);
     route!("farmhand.profiles.status", profiles_status);
     route!("farmhand.profiles.signIn", profiles_sign_in);
+    route!("farmhand.mode.set", mode_set);
+    route!("farmhand.tend.settings", tend_settings);
+    route!("farmhand.tend.set", tend_set);
     route!("farmhand.remote.status", remote_status);
     route!("farmhand.remote.set", remote_set);
     route!("farmhand.helper.status", helper_status);
@@ -1748,6 +1932,7 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     route!("farmhand.chat.compact", chat_compact);
     route!("farmhand.chat.outputs", chat_outputs);
     route!("farmhand.chat.connectors", chat_connectors);
+    route!("farmhand.chat.draft", chat_draft);
     route!("farmhand.chat.permission", chat_permission);
     route!("farmhand.chat.folders", chat_folders);
     route!("farmhand.chat.addFolder", chat_add_folder);
@@ -1812,4 +1997,28 @@ pub fn sprout(app: Arc<App>) -> Sprout {
 
 fn paths(list: &[PathBuf]) -> Vec<String> {
     list.iter().map(|p| p.display().to_string()).collect()
+}
+
+#[cfg(test)]
+mod home_tests {
+    use super::home_from;
+    use std::path::PathBuf;
+
+    #[test]
+    fn nfr_6_windows_has_no_home_so_the_user_profile_stands_in() {
+        let dir = |d: &str| Some(d.into());
+        assert_eq!(
+            home_from(None, dir("C:/Users/a")),
+            PathBuf::from("C:/Users/a")
+        );
+        assert_eq!(
+            home_from(dir(""), dir("C:/Users/a")),
+            PathBuf::from("C:/Users/a")
+        );
+        assert_eq!(
+            home_from(dir("/home/a"), dir("C:/x")),
+            PathBuf::from("/home/a")
+        );
+        assert_eq!(home_from(None, None), PathBuf::new());
+    }
 }

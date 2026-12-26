@@ -4,7 +4,7 @@
 /** The session panel page: connects to Croft, then shows the panel for the running chat. */
 
 import { connectView } from "@srctool/farmhand-sdk";
-import { applyTheme, hostFrom, subscribe } from "@srctool/farmhand-shared";
+import { applyTheme, graftFrom, hostFrom, subscribe } from "@srctool/farmhand-shared";
 import { mount } from "./mount.js";
 
 // The host sends `initialize` when the frame has loaded, and a module that is still waiting at its top
@@ -21,7 +21,7 @@ async function main(app: HTMLElement): Promise<void> {
   });
 
   const host = hostFrom(croft);
-  const controller = mount(app, host, {
+  const callbacks = {
     // Croft has no folder dialog in the plugin API (v0.6): the path is typed.
     pickFolder: async () => {
       const { value } = (await croft.request("ui.input", {
@@ -31,13 +31,15 @@ async function main(app: HTMLElement): Promise<void> {
       return value?.trim() ? value.trim() : null;
     },
     showLog: () => undefined,
-  });
+  };
+  const controller = mount(app, host, callbacks, graftFrom(croft));
 
   /** The panel follows the first chat that runs; with none it shows nothing. */
   async function follow(): Promise<void> {
     const { chats } = await host.call<{ chats: { chatId: string }[] }>("farmhand.chat.running", {});
     await controller.show(chats[0]?.chatId ?? null);
   }
+  await controller.loadTend();
   await follow().catch(() => null);
   await subscribe(croft, ["chat.state"], () => void follow().catch(() => null));
 }

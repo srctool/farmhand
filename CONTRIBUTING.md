@@ -18,4 +18,6 @@ Farmhand follows Bloom's release flow (`AGENTS.md` §3.8 for the branches). Only
 3. The tag `v<version>` goes on that merge commit. `.github/workflows/release.yml` then packs one unsigned `.sprout` per target (macOS arm64, Windows x64, Linux x64) with `scripts/pack-sprout.py`, checks the package, validates the unpacked sprout with Croft's `sprout validate`, and creates a **draft** GitHub release with the packages, `SHA256SUMS` and the changelog section as notes. The tag must equal `v` + the manifest's `version`; a tag with a `-` in it (`1.0.0-rc.1`) makes a pre-release.
 4. The maintainer publishes the draft by hand. The files are unsigned until Croft can sign; Croft warns and asks before installing one.
 
+Croft installs the file that matches the machine, so the `.sprout` is each system's installer. The Linux sidecar needs glibc 2.35 (Ubuntu 22.04) or newer. Keep-awake (FR-32) and reading Claude desktop's archived chats work on macOS only. There is no build for Intel Macs or for arm64 Windows and Linux yet.
+
 A manual run of the workflow (`workflow_dispatch`) packs and validates but creates no release; the packages stay as workflow artifacts. Locally: `pnpm run build`, `cargo build --release -p farmhand-sidecar`, then `python3 scripts/pack-sprout.py pack --triple <triple> --sidecar <binary> --out dist-sprout`.

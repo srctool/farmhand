@@ -283,3 +283,42 @@ Ruling: manifest permissions in Croft v0.6.0 form — [permissions] moved into t
 - Ruling: the Rust crates follow the API version again (`v0.8.0`) instead of staying on `v0.1.0` — `on_initialized` does not exist in `v0.1.0`, and the crate's handshake is the contract; cost if wrong: a crate bump per Croft API release (the Contract rule: Croft first, Farmhand follows).
 - Ruling: `load` failing at `initialized` (no storage folder yet) is ignored; the first request tries again, as before — cost if wrong: the helper starts at the first request after a failed start.
 
+- 2026-12-23 M2-2 (#22): Outputs section in the session panel: written files, Graft's line counts, a click opens the diff in Graft (FR-18, AC-5 tested with a fake Graft). Review in Graft and Open file in Tend are not built (see `plans/M2.md`). Ready for PM.
+Ruling: line counts are the file's uncommitted changes (Graft `scm` `diff`, side `worktree`), asked by the panel view, not the changes made by this chat alone — Graft has no per-chat view and the sidecar needs no new method — cost if wrong: counts include the user's own edits to the same file.
+Ruling: only files inside the open project get counts and a link; a new file Git does not track shows `New` — Croft opens only addresses of open projects — cost if wrong: a chat pinned to another project lists its files without links.
+Ruling: at most 50 files are counted per load — one Graft call per file — cost if wrong: long chats show some rows without counts.
+- 2026-12-23 `milestone/m2` was fast-forwarded to `develop` (no commits of its own) before the remaining M2 tasks, on the user's "Start M2 now".
+- 2026-12-23 Croft v0.8.0 real-host smoke run with Farmhand staged from the #72 change: `croft: shell-ready`, `croft: view-ready srctool.farmhand`, exit 0. No chat was run.
+- 2026-12-24 M2-3 (#23), M2-4 (#24), M2-5 (#25): waiting by the user's decision; see `plans/M2.md`.
+- 2026-12-24 M2-5 (#25): Farmhand declares `scope = "window"` (FR-25). Modes (FR-26) wait on Croft. Ready for PM.
+Ruling: the manifest declares `window` before the Croft that honours it is released — the value is already in the 0.8 schema and older hosts treat it as `field` — cost if wrong: an older Croft rejects or mishandles the sprout.
+- 2026-12-24 M2-2 (#22): Review in Graft, and counts with Open diff on the chat's edit rows (FR-18, tested with a fake Graft). Ready for PM.
+Ruling: Review in Graft is shown before the Croft that carries it is released — the failure is shown in the panel and nothing else depends on it — cost if wrong: a button that fails on Croft 0.8.1.
+- 2026-12-25 M2-5 (#25): `farmhand.chat.draft` carries the chat and its unsent draft to the other mode's view (FR-26, approved by the user); a message in a resumed session now continues it (FR-8). Ready for PM.
+Ruling: the draft is held by the sidecar in memory, one per window — companion views get no saveState/restoreState, and nothing typed should reach the disk — cost if wrong: a draft is lost when the sidecar restarts.
+- 2026-12-25 release workflow (the user: Windows and Linux installers beside macOS): the workflow already built all three; it now builds Linux on Ubuntu 22.04, links the C runtime into the Windows sidecar, and also runs on pull requests that touch the packaging. Fixed: on Windows (no `HOME`) the sidecar found no default profile or sessions. Ready for PM.
+Ruling: x64 only for Windows and Linux, as before — no arm64 machine to check them on and Croft's installers for them are not out — cost if wrong: arm64 users cannot install Farmhand until a matrix row is added.
+
+- 2026-12-26 Autopilot to the next release approved by the maintainer (merges up to `main`, the tag and publishing; picks are recorded here). Filed Farmhand's needs on Croft as srctool/croft#314.
+- 2026-12-26 M2-3 (#23) and "Open in Tend" (#22): the Tend instruction, two switches, mirrored commands, and the row button.
+
+Ruling: mirroring shell commands to Tend is off until the user turns it on, though FR-23 reads as on — a command's output can hold secrets, any sprout may listen to the topic, and Tend has no mirror tab yet — cost if wrong: flip one default.
+Ruling: Farmhand cannot ask whether Tend is on (Tend provides no interface), so the instruction says to use `tend_*` tools only if they are available — cost if wrong: add the check when Croft offers one.
+Ruling: the `tend_run` row shows "In Tend" instead of an "Open in Tend" button — no plugin API focuses another sprout's terminal, and the old button did nothing — cost if wrong: the button returns with such a method.
+- 2026-12-26 Menu commands fixed (FR-24): New Chat did nothing; Resume a Chat… needs a pick; a resumed chat used the wrong profile after a switch.
+
+Ruling: "Show or Hide the Session Panel" (⇧⌘I) is removed from the manifest — a sprout can only close its own side area, not the area the panel is in, so the command did nothing — cost if wrong: add it back with a Croft method.
+- 2026-12-26 Workbench and companion modes built (FR-26): same chat, draft and scroll in both; ⌥⌘I and a button switch.
+
+Ruling: the view, not the sidecar, calls `companions.show`/`hide` — Croft keeps a companion with the project the calling view is in — cost if wrong: move the call to `mode.set`.
+Ruling: moving to the companion leaves it beside Farmhand, and keeping it beside another sprout is the rail's keep-open — no plugin API does either (srctool/croft#314) — cost if wrong: add the call when Croft has it.
+Ruling: **Open workbench** only closes the companion, and the user picks Farmhand in the dock — same missing API — cost if wrong: same.
+- 2026-12-26 Profiles menu built (FR-19, FR-31, FR-32): the profile methods had no screen.
+
+Ruling: F10 is Croft's pickers run by the sidecar, not a settings page of Farmhand's own — Croft's Settings page takes buttons only — cost if wrong: build a view and keep the methods.
+Ruling: profiles get no icon from the menu (FR-19 names one) — the lists work without it — cost if wrong: one more question when adding.
+Ruling: `~/` in a typed config folder is expanded to the home folder, as a shell does for `CLAUDE_CONFIG_DIR=~/…` — cost if wrong: the keychain entry for that folder is not found and the profile asks to sign in.
+- 2026-12-26 Release 0.1.0 prepared: version, changelog, hand checks. The tag waits for Croft to build srctool/croft#314 (Wiki: Farmhand's needs are built there first).
+
+Ruling: the first release is 0.1.0, not the Roadmap's 0.2 for M2 — nothing was released before, so there is no 0.1 to follow — cost if wrong: the next tag corrects the number.
+Ruling: no Intel Mac or Arm Windows and Linux build in 0.1.0 — not asked for, and no one can check them — cost if wrong: add a matrix row and release again.
