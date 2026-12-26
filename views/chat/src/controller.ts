@@ -43,8 +43,21 @@ export interface Options {
   draftDelay?: number;
   /** Which of the two surfaces this view is (FR-26). */
   surface?: Surface;
-  /** Croft's `companions.show` and `companions.hide` for the companion. */
+  /** Croft's moves between the workbench and the companion. */
   modes?: { show(): Promise<unknown>; hide(): Promise<unknown> };
+}
+
+/**
+ * `dock` shows the companion beside the sprout focused before this one and keeps it there as the
+ * focus moves; `openWorkbench` closes it and focuses Farmhand (srctool/croft#314).
+ */
+export function companionModes(croft: {
+  request(method: string, params: unknown): Promise<unknown>;
+}): NonNullable<Options["modes"]> {
+  return {
+    show: () => croft.request("companions.dock", { viewId: "chat" }),
+    hide: () => croft.request("companions.openWorkbench", { viewId: "chat" }),
+  };
 }
 
 /** The tools whose row can show a diff. */

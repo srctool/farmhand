@@ -14,7 +14,7 @@ import {
 } from "@srctool/farmhand-protocol";
 import { connectView } from "@srctool/farmhand-sdk";
 import { applyTheme, graftFrom, hostFrom, projectRoot, subscribe } from "@srctool/farmhand-shared";
-import { type PickItem, signInCommandFor } from "./controller.js";
+import { companionModes, type PickItem, signInCommandFor } from "./controller.js";
 import { mount } from "./mount.js";
 
 // The host sends `initialize` when the frame has loaded, and a module that is still waiting at its top
@@ -47,10 +47,7 @@ async function main(app: HTMLElement): Promise<void> {
         root,
         graft: graftFrom(croft),
         surface,
-        modes: {
-          show: () => croft.request("companions.show", { viewId: "chat" }),
-          hide: () => croft.request("companions.hide", { viewId: "chat" }),
-        },
+        modes: companionModes(croft),
         profileId: profile?.id ?? current,
         profileName: profile?.name ?? "Default",
         signInCommand: signInCommandFor(profile?.folder),
