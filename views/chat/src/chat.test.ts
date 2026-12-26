@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type ChatEvent, type ChatHost, ErrorCodes } from "@srctool/farmhand-protocol";
-import { ChatController } from "./controller.js";
+import { ChatController, companionModes } from "./controller.js";
 import { findMatches, step } from "./find.js";
 import { renderMarkdown } from "./markdown.js";
 import {
@@ -877,4 +877,18 @@ test("FR-26 the companion has a chat picker and the way back; the workbench only
   const page = render(bench.state);
   assert.doesNotMatch(page, /data-pick/);
   assert.match(page, /data-action="switch-mode">Move to companion</);
+});
+
+test("FR-26 moving to the companion docks it, and coming back opens the workbench", async () => {
+  const sent: [string, unknown][] = [];
+  const croft = {
+    request: async (method: string, params: unknown) => void sent.push([method, params]),
+  };
+  const m = companionModes(croft);
+  await m.show();
+  await m.hide();
+  assert.deepEqual(sent, [
+    ["companions.dock", { viewId: "chat" }],
+    ["companions.openWorkbench", { viewId: "chat" }],
+  ]);
 });
