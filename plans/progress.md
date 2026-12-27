@@ -335,3 +335,7 @@ Ruling: correction to the `api ^0.8` ruling above: a Croft with API 0.9 does ser
 
 Ruling: one stylesheet in `views/shared`, inlined into each page by the build — a view loads nothing but its own two files — cost if wrong: split it per view.
 Ruling: the styles use Croft's `--camo-*` colour tokens with system-colour fallbacks, not Camouflage's components — the views are plain HTML strings — cost if wrong: a restyle when Camouflage is used.
+
+- 2026-12-27 The sidecar turns a `root` given as `croft://…` into the folder with `fs.localPath` (ADR-64), in the one place every method passes. The manifest asks `fs.direct = ["project"]`; Wiki, 2026-12-27: "Yes, add fs.direct" (the open project's folder only).
+
+Ruling: the conversion is in the sidecar, not a new method for views — views may not see OS paths (ADR-18), and the protocol does not change — cost if wrong: a method and a protocol note.

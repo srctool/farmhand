@@ -4,6 +4,7 @@ Each needs a real Croft, a real Claude Code or another operating system, which C
 
 ## First run on a real Croft
 - [ ] The `.sprout` for this machine installs after the unsigned warning, and Farmhand opens (#71, #72).
+- [ ] Installing shows that the helper reads this project's files directly; a new chat's Working folder in the session panel is the project's folder.
 - [ ] A chat starts and streams; the same session resumes with `claude --resume <id>` in a terminal (AC-1).
 - [ ] A chat started in the terminal appears in the list within 2 seconds (AC-2).
 - [ ] **Allow once** on a command runs it once, and the next one asks again (AC-3).
