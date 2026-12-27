@@ -4,6 +4,19 @@ All notable changes to Farmhand. The format follows [Keep a Changelog](https://k
 
 ## Unreleased
 
+## 0.1.1
+
+What the first try on Croft 0.9.0 found. Handoff between chats is still not in: it needs Croft (srctool/croft#342).
+
+### Changed
+- Farmhand asks for one more permission, `fs.direct`: its helper reads the open project's folder. Croft shows this at install.
+
+### Fixed
+- Farmhand is in Croft's dock and floating menu, with its workbench: the manifest had no `[workbench]`, so Croft kept it on the companion rail only.
+- The chat, the chat list and the session panel have styles; the message box is full width.
+- The chat's tab names the project, not the project's id.
+- Chats in a project start in the project's folder. Croft gives views only an address for it, which was passed to Claude Code as if it were the folder.
+
 ## 0.1.0
 
 The first release. Farmhand is a chat with your own Claude Code inside Croft. It needs Claude Code 2.x and Croft with plugin API 0.8.

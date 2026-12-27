@@ -327,3 +327,20 @@ Ruling: no Intel Mac or Arm Windows and Linux build in 0.1.0 — not asked for, 
 Ruling: 0.1.0 does not wait for a Croft release that serves the two methods — Wiki asked that Croft build them first, which it has, and `companions.show` was already unreleased — cost if wrong: the modes can only be checked on a Croft built from source.
 Ruling: no fallback to `companions.show` on a Croft without `dock` — only unreleased builds have the one without the other — cost if wrong: the message instead of a companion on such a build.
 Ruling: `api` stays `^0.8` and `CROFT_TAG` v0.8.1, although Croft has 0.9 on a milestone branch — Croft has not released it, and Farmhand follows — cost if wrong: 0.1.0 is refused by a Croft with API 0.9, and a 0.1.1 widens the range.
+- 2026-12-26 Farmhand 0.1.0 released as a pre-release: `develop` into `main` (#123), tag `v0.1.0`, three `.sprout` packages and `SHA256SUMS`, checksums verified. Hand checks are open in `plans/release-checks.md`.
+
+Ruling: #123 was merged with the DCO check failing on 5cfa161, 9033cc7 and 2605744 — they were already in `develop`, only a history rewrite would sign them, and `main` does not require the check — cost if wrong: three unsigned commits stay in `main`.
+Ruling: correction to the `api ^0.8` ruling above: a Croft with API 0.9 does serve 0.1.0 (`handshake::serves` keeps minors from 0.6), so no 0.1.1 is needed for that — cost if wrong: widen the range and release again.
+- 2026-12-27 Real Croft 0.9.0 with v0.1.0 (Wiki): Farmhand only as a companion and not in the floating menu; the companion unstyled, with a raw ID and a tiny message box. Causes: no `[workbench]` (Croft `dock.rs` `has_workbench`, ADR-54); no view had a stylesheet; `projects.roots` answers `croft://local/<id>/`, shown as the folder. That address also reaches `claude` as its folder, which needs `fs.direct` to fix (separate branch).
+
+Ruling: one stylesheet in `views/shared`, inlined into each page by the build — a view loads nothing but its own two files — cost if wrong: split it per view.
+Ruling: the styles use Croft's `--camo-*` colour tokens with system-colour fallbacks, not Camouflage's components — the views are plain HTML strings — cost if wrong: a restyle when Camouflage is used.
+
+- 2026-12-27 The sidecar turns a `root` given as `croft://…` into the folder with `fs.localPath` (ADR-64), in the one place every method passes. The manifest asks `fs.direct = ["project"]`; Wiki, 2026-12-27: "Yes, add fs.direct" (the open project's folder only).
+
+Ruling: the conversion is in the sidecar, not a new method for views — views may not see OS paths (ADR-18), and the protocol does not change — cost if wrong: a method and a protocol note.
+- 2026-12-27 Release 0.1.1 prepared (Wiki: "just finish all the task on the board for each sprout then release i test all of it later").
+
+Ruling: the version is 0.1.1 although it adds a permission — it repairs 0.1.0 and adds no feature — cost if wrong: the next tag corrects the number.
+Ruling: #34 handoff is not in 0.1.1 — Croft lets a sprout write only inside the open project (srctool/croft#342) — cost if wrong: build it with a write by the sidecar itself, against the rule that the host writes.
+Ruling: #22, #23, #24 and #38 are closed with the release: built and merged, and what is left of them is Wiki's hand checks in `plans/release-checks.md` — cost if wrong: reopen them.
