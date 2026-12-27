@@ -4,6 +4,10 @@ All notable changes to Farmhand. The format follows [Keep a Changelog](https://k
 
 ## Unreleased
 
+## 0.1.1
+
+What the first try on Croft 0.9.0 found. Handoff between chats is still not in: it needs Croft (srctool/croft#342).
+
 ### Changed
 - Farmhand asks for one more permission, `fs.direct`: its helper reads the open project's folder. Croft shows this at install.
 

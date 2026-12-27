@@ -339,3 +339,8 @@ Ruling: the styles use Croft's `--camo-*` colour tokens with system-colour fallb
 - 2026-12-27 The sidecar turns a `root` given as `croft://…` into the folder with `fs.localPath` (ADR-64), in the one place every method passes. The manifest asks `fs.direct = ["project"]`; Wiki, 2026-12-27: "Yes, add fs.direct" (the open project's folder only).
 
 Ruling: the conversion is in the sidecar, not a new method for views — views may not see OS paths (ADR-18), and the protocol does not change — cost if wrong: a method and a protocol note.
+- 2026-12-27 Release 0.1.1 prepared (Wiki: "just finish all the task on the board for each sprout then release i test all of it later").
+
+Ruling: the version is 0.1.1 although it adds a permission — it repairs 0.1.0 and adds no feature — cost if wrong: the next tag corrects the number.
+Ruling: #34 handoff is not in 0.1.1 — Croft lets a sprout write only inside the open project (srctool/croft#342) — cost if wrong: build it with a write by the sidecar itself, against the rule that the host writes.
+Ruling: #22, #23, #24 and #38 are closed with the release: built and merged, and what is left of them is Wiki's hand checks in `plans/release-checks.md` — cost if wrong: reopen them.
