@@ -1880,6 +1880,27 @@ impl App {
     }
 }
 
+/// A view knows the project only by Croft's address (`croft://…`); `claude`, its history and the
+/// folder checks need the folder, which Croft gives a sidecar only (ADR-64, `fs.direct`).
+async fn local_root(ctx: &Context, mut params: Value) -> Result<Value, RpcError> {
+    let Some(uri) = params["root"]
+        .as_str()
+        .filter(|r| r.starts_with("croft://"))
+    else {
+        return Ok(params);
+    };
+    let found: Value = ctx
+        .client
+        .call("fs.localPath", &json!({"uri": uri}))
+        .await?;
+    params["root"] = json!(
+        found["path"]
+            .as_str()
+            .ok_or_else(|| invalid("fs.localPath"))?
+    );
+    Ok(params)
+}
+
 /// The sidecar with every method Farmhand serves.
 pub fn sprout(app: Arc<App>) -> Sprout {
     let a = app.clone();
@@ -1897,7 +1918,11 @@ pub fn sprout(app: Arc<App>) -> Sprout {
                 let a = a.clone();
                 async move {
                     let (b, c) = (a.clone(), ctx.clone());
-                    a.on_pool(&ctx, async move { b.$method(c, p).await }).await
+                    a.on_pool(&ctx, async move {
+                        let p = local_root(&c, p).await?;
+                        b.$method(c, p).await
+                    })
+                    .await
                 }
             });
         }};

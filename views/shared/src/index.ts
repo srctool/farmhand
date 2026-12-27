@@ -6,6 +6,7 @@ export {
   hostFrom,
   type Peer,
   pathOfUri,
+  projectName,
   projectRoot,
   subscribe,
   TOPIC_PREFIX,

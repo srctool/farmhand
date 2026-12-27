@@ -13,7 +13,14 @@ import {
   type Surface,
 } from "@srctool/farmhand-protocol";
 import { connectView } from "@srctool/farmhand-sdk";
-import { applyTheme, graftFrom, hostFrom, projectRoot, subscribe } from "@srctool/farmhand-shared";
+import {
+  applyTheme,
+  graftFrom,
+  hostFrom,
+  projectName,
+  projectRoot,
+  subscribe,
+} from "@srctool/farmhand-shared";
 import { companionModes, type PickItem, signInCommandFor } from "./controller.js";
 import { mount } from "./mount.js";
 
@@ -40,11 +47,13 @@ async function main(app: HTMLElement): Promise<void> {
   } else {
     const { profiles, current } = await host.call<ProfilesList>("farmhand.profiles.list", {});
     const profile = profiles.find((p) => p.id === current) ?? profiles[0];
+    const name = await projectName(croft).catch(() => null);
     const controller = mount(
       app,
       {
         host,
         root,
+        ...(name ? { project: { root, name } } : {}),
         graft: graftFrom(croft),
         surface,
         modes: companionModes(croft),

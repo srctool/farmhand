@@ -4,12 +4,17 @@ Each needs a real Croft, a real Claude Code or another operating system, which C
 
 ## First run on a real Croft
 - [ ] The `.sprout` for this machine installs after the unsigned warning, and Farmhand opens (#71, #72).
+- [ ] Installing shows that the helper reads this project's files directly; a new chat's Working folder in the session panel is the project's folder.
 - [ ] A chat starts and streams; the same session resumes with `claude --resume <id>` in a terminal (AC-1).
 - [ ] A chat started in the terminal appears in the list within 2 seconds (AC-2).
 - [ ] **Allow once** on a command runs it once, and the next one asks again (AC-3).
 - [ ] Two chats run at once; the waiting one is marked, the dock shows a badge and a notification arrives (AC-7).
 - [ ] After a restart of the Mac, the helper starts at login when it is turned on in Croft (#72).
 - [ ] Smoke test with the Personal and Work accounts (#73).
+
+- [ ] Farmhand has an icon in the dock and the floating menu; clicking it shows the chat list, the chat and the session panel.
+- [ ] The workbench and the companion are styled in light and dark, and the companion is usable at its narrowest width.
+- [ ] The chat's tab shows the project's name.
 
 ## Run in Tend
 - [ ] With Tend installed, ask a chat to run a long command (for example `flutter run`): it shows in a Tend terminal tab and stops from there (AC-6).
@@ -22,7 +27,7 @@ Each needs a real Croft, a real Claude Code or another operating system, which C
 - [ ] After switching profile, New chat and a click in the list use that profile.
 
 ## The two modes
-- [ ] **Move to companion** (button or ⌥⌘I) goes back to the sprout you were on before and shows the chat beside it, with the same transcript, draft, scroll position and run state (AC-9). Needs a Croft with `companions.dock`.
+- [ ] **Move to companion** (button or ⌥⌘I) goes back to the sprout you were on before and shows the chat beside it, with the same transcript, draft, scroll position and run state (AC-9). Needs Croft 0.9.0 or newer.
 - [ ] After moving, it stays beside whichever sprout you focus next (Tend, say), and a run started before keeps streaming there.
 - [ ] **Open workbench** in the companion closes it and focuses Farmhand, which has the companion's draft and chat.
 - [ ] The companion's menu at the top lists this project's chats, and **New chat** starts one.

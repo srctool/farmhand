@@ -3,7 +3,7 @@
 
 // Bundles each view's page into `dist/views/<view>/` (index.html and main.js): a view can only load
 // its own files, so the controllers, the protocol types and Croft's view client go into one file.
-import { copyFileSync, mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -16,6 +16,9 @@ const pages = [
   ["sessions", "sessions", "index.html"],
   ["session-panel", "session-panel", "index.html"],
 ];
+// One sheet for every page, inlined: a view then loads nothing but its own two files.
+const style = readFileSync(join(root, "views", "shared", "style.css"), "utf8");
+const mark = "/* farmhand:style */";
 for (const [view, pkg, html] of pages) {
   const out = join(root, "dist", "views", view);
   mkdirSync(out, { recursive: true });
@@ -30,5 +33,10 @@ for (const [view, pkg, html] of pages) {
     sourcemap: false,
     logLevel: "warning",
   });
-  copyFileSync(join(root, "views", pkg, html), join(out, "index.html"));
+  const page = readFileSync(join(root, "views", pkg, html), "utf8");
+  if (!page.includes(mark)) throw new Error(`views/${pkg}/${html} has no ${mark}`);
+  writeFileSync(
+    join(out, "index.html"),
+    page.replace(mark, () => style),
+  );
 }

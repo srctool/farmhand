@@ -76,5 +76,5 @@ Before reporting a task done, all checks pass; report real output, failures incl
 
 | | |
 |---|---|
-| Milestone | **M2 Panel and integrations**, released as 0.1.0 with M0, M1 and M4; hand checks in `plans/release-checks.md` |
-| Next | What the hand checks find; M3's handoff (#34); Croft's follow-ups (srctool/croft#314) |
+| Milestone | **M2 Panel and integrations**, released as 0.1.1 with M0, M1 and M4; hand checks in `plans/release-checks.md` |
+| Next | What the hand checks find; M3's handoff (#34), which waits on srctool/croft#342 |

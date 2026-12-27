@@ -38,6 +38,8 @@ export interface Options {
   /** The command that signs a profile in, for F9. */
   signInCommand: string;
   title?: string;
+  /** The open project, whose name labels its folder. */
+  project?: { root: string; name: string };
   graft?: Graft;
   /** How long typing settles before the draft is kept, in ms. */
   draftDelay?: number;
@@ -62,6 +64,11 @@ export function companionModes(croft: {
 
 /** The tools whose row can show a diff. */
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+
+/** What a chat's folder is called: the project's name when the folder is the project's. */
+function folderLabel(o: Pick<Options, "project">, root: string): string {
+  return o.project?.root === root ? o.project.name : root;
+}
 
 /** The terminal command that signs a profile in (F9). */
 export function signInCommandFor(folder: string | null | undefined): string {
@@ -128,7 +135,7 @@ export class ChatController {
       expanded: new Set(),
       showAll: new Set(),
       draft: "",
-      pin: { profile: o.profileName, folder: o.root },
+      pin: { profile: o.profileName, folder: folderLabel(o, o.root) },
       find: closedFind(),
       attachments: [],
       commands: [],
@@ -208,7 +215,7 @@ export class ChatController {
     this.chatId = kept.chatId;
     this.scrollRequest = kept.scroll;
     this.set({
-      pin: { profile: profileName, folder: root },
+      pin: { profile: profileName, folder: folderLabel(this.o, root) },
       draft: kept.text,
       attachments: kept.attachments,
     });
@@ -353,7 +360,7 @@ export class ChatController {
           profileName: profile.name,
           signInCommand: signInCommandFor(profile.folder),
         };
-        this.set({ pin: { profile: profile.name, folder: this.o.root } });
+        this.set({ pin: { profile: profile.name, folder: folderLabel(this.o, this.o.root) } });
       } catch {
         // The profile already in use stays; sending still says what is wrong.
       }

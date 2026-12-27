@@ -1,7 +1,7 @@
 # Farmhand's manifest. Reference: Croft's Plugin Model; essentials in docs/design/05 - Development.md.
 id = "srctool.farmhand"
 name = "Farmhand"
-version = "0.1.0"
+version = "0.1.1"
 api = "^0.8"
 license = "MPL-2.0"
 icon = "icon.svg"
@@ -10,6 +10,11 @@ icon = "icon.svg"
 # (FR-25, FH-6, Croft ADR-62). A Croft that does not honour `window` yet treats it as `field`.
 [scope]
 state = "window"
+
+# The dock entry and what it shows: Croft keeps a sprout with companions and no [workbench] on the
+# companion rail only (Croft ADR-54).
+[workbench]
+layout = ["side:sessions", "main:chat", "bottom:session-panel"]
 
 [updates]
 source = "github:srctool/farmhand"
@@ -22,7 +27,7 @@ keepAlive = true                # Croft keeps the sidecar running
 id = "chat"
 required = true
 memory = { views = "60MB", sidecar = "30MB" }
-permissions = { process = ["claude", "caffeinate"], fs = { read = ["project", "~/.claude*", "~/Library/Application Support/Claude/claude-code-sessions"] } }
+permissions = { process = ["claude", "caffeinate"], fs = { read = ["project", "~/.claude*", "~/Library/Application Support/Claude/claude-code-sessions"], direct = ["project"] } }
 
 [[parts]]
 id = "session-panel"
