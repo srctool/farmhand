@@ -11,6 +11,11 @@ icon = "icon.svg"
 [scope]
 state = "window"
 
+# The dock entry and what it shows: Croft keeps a sprout with companions and no [workbench] on the
+# companion rail only (Croft ADR-54).
+[workbench]
+layout = ["side:sessions", "main:chat", "bottom:session-panel"]
+
 [updates]
 source = "github:srctool/farmhand"
 

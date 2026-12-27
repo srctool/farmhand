@@ -11,6 +11,10 @@ Each needs a real Croft, a real Claude Code or another operating system, which C
 - [ ] After a restart of the Mac, the helper starts at login when it is turned on in Croft (#72).
 - [ ] Smoke test with the Personal and Work accounts (#73).
 
+- [ ] Farmhand has an icon in the dock and the floating menu; clicking it shows the chat list, the chat and the session panel.
+- [ ] The workbench and the companion are styled in light and dark, and the companion is usable at its narrowest width.
+- [ ] The chat's tab shows the project's name.
+
 ## Run in Tend
 - [ ] With Tend installed, ask a chat to run a long command (for example `flutter run`): it shows in a Tend terminal tab and stops from there (AC-6).
 - [ ] Turn "Run builds and tests in Tend" off: a new chat runs commands itself.
@@ -22,7 +26,7 @@ Each needs a real Croft, a real Claude Code or another operating system, which C
 - [ ] After switching profile, New chat and a click in the list use that profile.
 
 ## The two modes
-- [ ] **Move to companion** (button or ⌥⌘I) goes back to the sprout you were on before and shows the chat beside it, with the same transcript, draft, scroll position and run state (AC-9). Needs a Croft with `companions.dock`.
+- [ ] **Move to companion** (button or ⌥⌘I) goes back to the sprout you were on before and shows the chat beside it, with the same transcript, draft, scroll position and run state (AC-9). Needs Croft 0.9.0 or newer.
 - [ ] After moving, it stays beside whichever sprout you focus next (Tend, say), and a run started before keeps streaming there.
 - [ ] **Open workbench** in the companion closes it and focuses Farmhand, which has the companion's draft and chat.
 - [ ] The companion's menu at the top lists this project's chats, and **New chat** starts one.

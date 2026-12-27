@@ -4,6 +4,11 @@ All notable changes to Farmhand. The format follows [Keep a Changelog](https://k
 
 ## Unreleased
 
+### Fixed
+- Farmhand is in Croft's dock and floating menu, with its workbench: the manifest had no `[workbench]`, so Croft kept it on the companion rail only.
+- The chat, the chat list and the session panel have styles; the message box is full width.
+- The chat's tab names the project, not the project's id.
+
 ## 0.1.0
 
 The first release. Farmhand is a chat with your own Claude Code inside Croft. It needs Claude Code 2.x and Croft with plugin API 0.8.
