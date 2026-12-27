@@ -127,6 +127,11 @@ impl Host {
                 self.published.push((r.method.clone(), params));
                 Ok(Value::Null)
             }
+            // The project's address is Croft's; only the sidecar gets the folder (ADR-64).
+            "fs.localPath" => {
+                assert_eq!(params["uri"], "croft://local/p1/");
+                Ok(json!({"path": std::env::temp_dir().display().to_string()}))
+            }
             "storage.path" => Ok(json!({"path": self.storage.display().to_string()})),
             "process.spawn" => self.spawn(&params),
             "process.write" => {
@@ -511,5 +516,21 @@ async fn m4_66_stop_sends_the_interrupt_through_the_host() {
         "{:?}",
         host.writes
     );
+    pool.shutdown_background();
+}
+
+#[tokio::test]
+async fn m4_71_a_chat_started_at_crofts_address_runs_in_the_projects_folder() {
+    let (mut host, pool) = ready(&[], Refuse::Nothing).await;
+    let mut params = start_params(&std::env::temp_dir());
+    params["root"] = json!("croft://local/p1/");
+    host.request("farmhand.chat.start", params)
+        .await
+        .outcome
+        .expect("start works");
+    host.until(is_state("idle")).await;
+    let folder = std::env::temp_dir().display().to_string();
+    let chat = host.spawns.last().expect("a spawn");
+    assert_eq!(chat["cwdPath"], json!(folder));
     pool.shutdown_background();
 }

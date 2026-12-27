@@ -331,3 +331,6 @@ Ruling: `api` stays `^0.8` and `CROFT_TAG` v0.8.1, although Croft has 0.9 on a m
 
 Ruling: #123 was merged with the DCO check failing on 5cfa161, 9033cc7 and 2605744 — they were already in `develop`, only a history rewrite would sign them, and `main` does not require the check — cost if wrong: three unsigned commits stay in `main`.
 Ruling: correction to the `api ^0.8` ruling above: a Croft with API 0.9 does serve 0.1.0 (`handshake::serves` keeps minors from 0.6), so no 0.1.1 is needed for that — cost if wrong: widen the range and release again.
+- 2026-12-27 The sidecar turns a `root` given as `croft://…` into the folder with `fs.localPath` (ADR-64), in the one place every method passes. The manifest asks `fs.direct = ["project"]`; Wiki, 2026-12-27: "Yes, add fs.direct" (the open project's folder only).
+
+Ruling: the conversion is in the sidecar, not a new method for views — views may not see OS paths (ADR-18), and the protocol does not change — cost if wrong: a method and a protocol note.
