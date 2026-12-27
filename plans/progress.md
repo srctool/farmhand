@@ -331,3 +331,7 @@ Ruling: `api` stays `^0.8` and `CROFT_TAG` v0.8.1, although Croft has 0.9 on a m
 
 Ruling: #123 was merged with the DCO check failing on 5cfa161, 9033cc7 and 2605744 — they were already in `develop`, only a history rewrite would sign them, and `main` does not require the check — cost if wrong: three unsigned commits stay in `main`.
 Ruling: correction to the `api ^0.8` ruling above: a Croft with API 0.9 does serve 0.1.0 (`handshake::serves` keeps minors from 0.6), so no 0.1.1 is needed for that — cost if wrong: widen the range and release again.
+- 2026-12-27 Real Croft 0.9.0 with v0.1.0 (Wiki): Farmhand only as a companion and not in the floating menu; the companion unstyled, with a raw ID and a tiny message box. Causes: no `[workbench]` (Croft `dock.rs` `has_workbench`, ADR-54); no view had a stylesheet; `projects.roots` answers `croft://local/<id>/`, shown as the folder. That address also reaches `claude` as its folder, which needs `fs.direct` to fix (separate branch).
+
+Ruling: one stylesheet in `views/shared`, inlined into each page by the build — a view loads nothing but its own two files — cost if wrong: split it per view.
+Ruling: the styles use Croft's `--camo-*` colour tokens with system-colour fallbacks, not Camouflage's components — the views are plain HTML strings — cost if wrong: a restyle when Camouflage is used.
