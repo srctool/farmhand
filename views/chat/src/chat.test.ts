@@ -892,3 +892,12 @@ test("FR-26 moving to the companion docks it, and coming back opens the workbenc
     ["companions.openWorkbench", { viewId: "chat" }],
   ]);
 });
+
+test("FR-27 the chat's tab names the project, not the id in Croft's address", () => {
+  const { host } = modeHost();
+  const root = "croft://local/7f3a9c/";
+  const c = new ChatController({ host, ...OPTS, root, project: { root, name: "farmhand" } });
+  const html = render(c.state);
+  assert.match(html, /Work · farmhand</);
+  assert.doesNotMatch(html, /7f3a9c/);
+});

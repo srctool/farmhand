@@ -72,6 +72,14 @@ export async function projectRoot(peer: Peer): Promise<string | null> {
   return first === undefined ? null : pathOfUri(first);
 }
 
+/** The open project's name, for labels: its folder reaches a view only as an address. */
+export async function projectName(peer: Peer): Promise<string | null> {
+  const { project } = (await peer.request("projects.active")) as {
+    project: { name?: string } | null;
+  };
+  return project?.name ?? null;
+}
+
 /** Sets the host's theme tokens as CSS variables, so the view follows Croft's light and dark. */
 export function applyTheme(
   style: { setProperty(name: string, value: string): void },
