@@ -344,3 +344,4 @@ Ruling: the conversion is in the sidecar, not a new method for views — views m
 Ruling: the version is 0.1.1 although it adds a permission — it repairs 0.1.0 and adds no feature — cost if wrong: the next tag corrects the number.
 Ruling: #34 handoff is not in 0.1.1 — Croft lets a sprout write only inside the open project (srctool/croft#342) — cost if wrong: build it with a write by the sidecar itself, against the rule that the host writes.
 Ruling: #22, #23, #24 and #38 are closed with the release: built and merged, and what is left of them is Wiki's hand checks in `plans/release-checks.md` — cost if wrong: reopen them.
+- 2026-12-27 Release 0.1.1 published as a pre-release from `main` e285e3b (tag `v0.1.1`); the four assets match `SHA256SUMS`. #22, #23, #24 and #38 closed.
