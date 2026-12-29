@@ -345,3 +345,10 @@ Ruling: the version is 0.1.1 although it adds a permission — it repairs 0.1.0 
 Ruling: #34 handoff is not in 0.1.1 — Croft lets a sprout write only inside the open project (srctool/croft#342) — cost if wrong: build it with a write by the sidecar itself, against the rule that the host writes.
 Ruling: #22, #23, #24 and #38 are closed with the release: built and merged, and what is left of them is Wiki's hand checks in `plans/release-checks.md` — cost if wrong: reopen them.
 - 2026-12-27 Release 0.1.1 published as a pre-release from `main` e285e3b (tag `v0.1.1`); the four assets match `SHA256SUMS`. #22, #23, #24 and #38 closed.
+
+- 2026-12-29 M3-6 Ask Farmhand built on `milestone/m3` (Wiki: "Yes, build it").
+Ruling: `api` stays `^0.8` — Croft serves ranges back to 0.6, so `^0.8` loads on 0.10 — cost if wrong: raise to `^0.10`.
+Ruling: the sidecar keeps the reference until a view takes it (`farmhand.ask.take`, at most 20, in memory) — a companion that is not up yet misses an event — cost if wrong: references are lost when the helper stops.
+Ruling: on the `ask` event only the companion takes it; the workbench takes it when shown or opened — another sprout is in front when it asks — cost if wrong: the reference waits until Farmhand is shown.
+Ruling: a reference from another project starts a new chat there and keeps what was typed — a chat stays in its folder — cost if wrong: offer to stay in the old chat.
+

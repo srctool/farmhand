@@ -4,6 +4,9 @@ All notable changes to Farmhand. The format follows [Keep a Changelog](https://k
 
 ## Unreleased
 
+### Added
+- Ask Farmhand about this: code referred to from Tend is put into the chat's prompt, with its file and lines. It is never sent for you.
+
 ## 0.1.1
 
 What the first try on Croft 0.9.0 found. Handoff between chats is still not in: it needs Croft (srctool/croft#342).

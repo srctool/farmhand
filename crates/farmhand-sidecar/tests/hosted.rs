@@ -534,3 +534,81 @@ async fn m4_71_a_chat_started_at_crofts_address_runs_in_the_projects_folder() {
     assert_eq!(chat["cwdPath"], json!(folder));
     pool.shutdown_background();
 }
+
+// Tend's "Ask Farmhand about this" (Tend FR-25): Farmhand provides `srctool.farmhand/ask@1`.
+fn attach(params: Value) -> Value {
+    json!({"interface": "srctool.farmhand/ask@1", "method": "attach", "params": params})
+}
+
+fn reference() -> Value {
+    json!({"root": "croft://local/p1", "path": "lib/main.dart", "startLine": 12, "endLine": 14,
+           "text": "class Greeting {}", "unsaved": false, "languageId": "dart", "symbol": "Greeting"})
+}
+
+#[tokio::test]
+async fn tend_fr_25_a_reference_waits_for_a_view_and_brings_up_the_companion() {
+    let (mut host, pool) = ready(&[], Refuse::Nothing).await;
+    let answer = host.request("providers.call", attach(reference())).await;
+    assert_eq!(answer.outcome.expect("attach"), json!({}));
+    assert!(
+        host.published
+            .iter()
+            .any(|(t, _)| t == "srctool.farmhand.ask"),
+        "the views are told"
+    );
+    assert!(host.calls.iter().any(|c| c == "companions.show"));
+    assert!(host.writes.is_empty(), "nothing is sent to Claude");
+
+    let taken = host.request("farmhand.ask.take", json!({})).await;
+    assert_eq!(taken.outcome.expect("take"), json!({"asks": [reference()]}));
+    let again = host.request("farmhand.ask.take", json!({})).await;
+    assert_eq!(
+        again.outcome.expect("take"),
+        json!({"asks": []}),
+        "taken once"
+    );
+    pool.shutdown_background();
+}
+
+#[tokio::test]
+async fn tend_fr_25_another_method_or_a_wrong_reference_is_refused() {
+    let (mut host, pool) = ready(&[], Refuse::Nothing).await;
+    let other = json!({"interface": "srctool.farmhand/ask@1", "method": "send", "params": {}});
+    let answer = host.request("providers.call", other).await;
+    assert_eq!(
+        answer.outcome.expect_err("refused").code,
+        ErrorCode::MethodNotFound
+    );
+
+    let wrong = [
+        ("root", json!("/Users/x/project")),
+        ("path", json!("../secret")),
+        ("path", json!("/etc/hosts")),
+        ("path", json!("a\nb")),
+        ("startLine", json!(0)),
+        ("endLine", json!(11)),
+        ("text", json!("x".repeat(8 * 1024 + 1))),
+        ("unsaved", json!("no")),
+        ("languageId", json!("dart\n```")),
+        ("symbol", json!("a\nb")),
+    ];
+    for (field, value) in wrong {
+        let mut params = reference();
+        params[field] = value.clone();
+        let answer = host.request("providers.call", attach(params)).await;
+        let code = answer.outcome.err().map(|e| e.code);
+        assert_eq!(code, Some(ErrorCode::InvalidParams), "{field} {value}");
+    }
+    let taken = host.request("farmhand.ask.take", json!({})).await;
+    assert_eq!(taken.outcome.expect("take"), json!({"asks": []}));
+    pool.shutdown_background();
+}
+
+#[test]
+fn tend_fr_25_the_manifest_provides_the_interface() {
+    let manifest = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../sprout.toml"),
+    )
+    .expect("sprout.toml");
+    assert!(manifest.contains(r#"provides = ["srctool.farmhand/ask@1"]"#));
+}

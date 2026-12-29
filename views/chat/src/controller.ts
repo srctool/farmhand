@@ -4,6 +4,8 @@
 /** The chat view's state and its calls to the sidecar (FR-3 to FR-7, FR-12). */
 
 import {
+  ASK_TAKE_METHOD,
+  type Ask,
   type ChatDraft,
   type ChatEvent,
   type ChatHost,
@@ -23,7 +25,7 @@ import {
 } from "@srctool/farmhand-protocol";
 import { type Graft, insideRoot } from "@srctool/farmhand-shared";
 import { closedFind, findMatches, step } from "./find.js";
-import { buildMessage } from "./prompt.js";
+import { askText, buildMessage } from "./prompt.js";
 import type { Blocker, ViewState } from "./render.js";
 import { apply, emptyTranscript, markAnswered, pendingPermission, replay } from "./transcript.js";
 
@@ -370,6 +372,35 @@ export class ChatController {
     });
     this.switching = done;
     return done;
+  }
+
+  /**
+   * Puts the code another sprout referred to into the prompt. It is never sent: the user does.
+   * The sidecar gives each reference out once, to the view that asks.
+   */
+  async takeAsks(): Promise<void> {
+    let asks: Ask[];
+    try {
+      ({ asks = [] } = await this.o.host.call<{ asks?: Ask[] }>(ASK_TAKE_METHOD, {}));
+    } catch {
+      return;
+    }
+    for (const ask of asks) this.addAsk(ask);
+  }
+
+  private addAsk(ask: Ask): void {
+    const bare = (root: string) => root.replace(/\/+$/, "");
+    if (bare(ask.root) !== bare(this.o.root)) {
+      // A chat stays in its folder, so code from another project starts a new one there. What was
+      // typed goes along: it is the user's, and dropping it would lose it.
+      const { draft, attachments } = this.state;
+      this.o = { ...this.o, root: ask.root };
+      this.reset();
+      this.set({ draft, attachments: attachments ?? [] });
+    }
+    const typed = this.state.draft.trimEnd();
+    this.focusRequest = "prompt";
+    this.set({ draft: `${typed}${typed ? "\n\n" : ""}${askText(ask)}\n\n` });
   }
 
   /** FR-24 New Chat: an empty chat on the profile now shown. */

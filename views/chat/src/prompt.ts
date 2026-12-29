@@ -3,7 +3,7 @@
 
 /** The prompt box's logic (FR-12): keys, @ mentions, building the message. */
 
-import type { Attachment, SlashCommand, UserMessage } from "@srctool/farmhand-protocol";
+import type { Ask, Attachment, SlashCommand, UserMessage } from "@srctool/farmhand-protocol";
 
 export type KeyAction = "send" | "newline" | "none";
 
@@ -70,6 +70,21 @@ export function buildMessage(
     .map((m) => m[1] ?? "")
     .filter((p) => known.has(p));
   return { text: trimmed, attachments: [...attachments], mentions: [...new Set(mentions)] };
+}
+
+/** A reference to code as it goes into the prompt: where it is, then the code itself. */
+export function askText(ask: Ask): string {
+  const lines =
+    ask.startLine === ask.endLine
+      ? `line ${ask.startLine}`
+      : `lines ${ask.startLine}–${ask.endLine}`;
+  const notes = [ask.symbol, ask.unsaved ? "unsaved changes" : ""].filter(Boolean).join(", ");
+  const where = `${ask.path}, ${lines}${notes ? ` (${notes})` : ""}`;
+  if (!ask.text) return where;
+  // A fence longer than any in the code, so the code cannot end it.
+  const runs = ask.text.match(/`{3,}/g) ?? [];
+  const fence = "`".repeat(Math.max(3, ...runs.map((r) => r.length + 1)));
+  return `${where}\n${fence}${ask.languageId ?? ""}\n${ask.text.replace(/\n+$/, "")}\n${fence}`;
 }
 
 /** The line to copy for "Open in terminal" (04 - UI Specification › Header). */

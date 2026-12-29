@@ -39,3 +39,10 @@ Each needs a real Croft, a real Claude Code or another operating system, which C
 - [ ] Rename and remove work; removing leaves the folder and its chats.
 - [ ] Turn Remote Control on for a profile, and keep-awake; both are still on after Croft restarts (FR-31, FR-32).
 - [ ] Settings › Farmhand lists the integration rows for Graft, Tend and Greenhouse (#24).
+
+## Ask Farmhand (needs a Tend with "Ask Farmhand about this" and Croft 0.10.0 or newer)
+
+- [ ] In Tend, select code and pick Ask Farmhand about this: Farmhand's chat shows beside Tend, with the file, lines and code in the prompt, and nothing sent.
+- [ ] Do it again with text already typed: the reference goes after it.
+- [ ] Do it with Farmhand not open yet in this run of Croft: the reference still arrives.
+
