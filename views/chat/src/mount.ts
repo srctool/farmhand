@@ -15,11 +15,12 @@ export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): 
   const controller = new ChatController(options);
   controller.scroll = () => document.scrollingElement?.scrollTop ?? 0;
   const paint = () => {
-    const box = el.querySelector("textarea");
+    const box = el.querySelector<HTMLTextAreaElement>("textarea:not([data-handoff])");
     const focused = box === document.activeElement;
     const caret = box?.selectionStart ?? null;
+    const field = (document.activeElement as HTMLElement | null)?.dataset?.["handoff"];
     el.innerHTML = render(controller.state);
-    const next = el.querySelector("textarea");
+    const next = el.querySelector<HTMLTextAreaElement>("textarea:not([data-handoff])");
     const find = el.querySelector<HTMLInputElement>("input[data-find]");
     const findFocused = findHadFocus;
     findHadFocus = false;
@@ -38,6 +39,7 @@ export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): 
       next.focus();
       if (caret !== null) next.setSelectionRange(caret, caret);
     }
+    if (field) el.querySelector<HTMLElement>(`[data-handoff="${field}"]`)?.focus();
     // Only once the transcript is there to scroll in.
     const top = controller.scrollRequest;
     if (top !== null && !controller.state.loading && document.scrollingElement) {
@@ -71,11 +73,17 @@ export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): 
     }
   });
   el.addEventListener("input", (e) => {
-    if (e.target instanceof HTMLTextAreaElement) controller.setDraft(e.target.value);
+    const field = (e.target as HTMLElement).dataset["handoff"];
+    if (field) {
+      const { value } = e.target as HTMLInputElement;
+      controller.editHandoff(field as "files" | "note" | "destination" | "target", value);
+    } else if (e.target instanceof HTMLTextAreaElement) controller.setDraft(e.target.value);
     else if (e.target instanceof HTMLInputElement && e.target.matches("[data-find]"))
       controller.setFind(e.target.value);
   });
   el.addEventListener("keydown", (e) => {
+    // Typing in the handoff panel is never a send or a permission answer.
+    if ((e.target as HTMLElement).dataset["handoff"]) return;
     // The host binds ⌘F too; this covers a view that has focus before the host's key arrives.
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
       e.preventDefault();
@@ -104,6 +112,12 @@ export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): 
     const t = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-action]") : null;
     const id = t?.dataset.id ?? "";
     switch (t?.dataset.action) {
+      case "handoff":
+        return void controller.openHandoff();
+      case "handoff-send":
+        return void controller.sendHandoff();
+      case "handoff-cancel":
+        return controller.closeHandoff();
       case "switch-mode":
         return void controller.switchMode();
       case "send":
@@ -124,7 +138,7 @@ export function mount(el: HTMLElement, options: Options, callbacks: Callbacks): 
         return controller.closeFind();
       case "pick-command":
         controller.pickCommand(id);
-        return void el.querySelector("textarea")?.focus();
+        return void el.querySelector<HTMLTextAreaElement>("textarea:not([data-handoff])")?.focus();
       case "remove-attachment":
         return controller.removeAttachment(Number(id));
       case "toggle-tool":

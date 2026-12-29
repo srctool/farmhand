@@ -11,6 +11,8 @@ import {
   type CommandId,
   DRAFT_METHOD,
   ErrorCodes,
+  HANDOFF_METHODS,
+  type HandoffSent,
   MODE_METHOD,
   type PermissionAnswer,
   type ProfileStatusEvent,
@@ -43,6 +45,8 @@ export interface Options {
   graft?: Graft;
   /** How long typing settles before the draft is kept, in ms. */
   draftDelay?: number;
+  /** The projects open in this field, for a handoff (FR-29). */
+  projects?: () => Promise<{ id: string; name: string; root: string }[]>;
   /** Which of the two surfaces this view is (FR-26). */
   surface?: Surface;
   /** Croft's moves between the workbench and the companion. */
@@ -144,6 +148,8 @@ export class ChatController {
       chats: [],
       current: null,
       modeError: null,
+      handoff: null,
+      handoffNotice: null,
     };
   }
 
@@ -249,6 +255,80 @@ export class ChatController {
       await this.o.host.call(MODE_METHOD, { mode: toCompanion ? "companion" : "workbench" });
     } catch {
       this.set({ modeError: "This Croft can't show the companion yet. Update Croft." });
+    }
+  }
+
+  /** FR-29: the panel, with the files this chat wrote and where they can go. */
+  async openHandoff(): Promise<void> {
+    if (!this.o.projects) return;
+    if (!this.chatId) {
+      this.set({ handoffNotice: "Send a message in this chat first, then hand off." });
+      return;
+    }
+    try {
+      const [projects, { profiles }, { files }] = await Promise.all([
+        this.o.projects(),
+        this.o.host.call<ProfilesList>("farmhand.profiles.list", {}),
+        this.o.host.call<{ files: { path: string }[] }>("farmhand.chat.outputs", {
+          chatId: this.chatId,
+        }),
+      ]);
+      const targets = projects.flatMap((p) =>
+        profiles.map((q) => ({ label: `${p.name} · ${q.name}`, profileId: q.id, root: p.root })),
+      );
+      this.set({
+        handoffNotice: null,
+        handoff: {
+          files: files.map((f) => f.path).join("\n"),
+          note: "",
+          destination: "",
+          targets,
+          target: 0,
+          busy: false,
+          error: targets.length ? null : "No project is open to hand off to.",
+        },
+      });
+    } catch (e) {
+      this.set({ handoffNotice: (e as RpcError).message ?? "The handoff did not open." });
+    }
+  }
+
+  /** Keeps what is typed in the panel, without a repaint under the caret. */
+  editHandoff(field: "files" | "note" | "destination" | "target", value: string): void {
+    const panel = this.state.handoff;
+    if (!panel) return;
+    if (field === "target") panel.target = Number(value);
+    else panel[field] = value;
+  }
+
+  closeHandoff(): void {
+    this.set({ handoff: null });
+  }
+
+  async sendHandoff(): Promise<void> {
+    const panel = this.state.handoff;
+    const target = panel?.targets[panel.target];
+    if (!panel || panel.busy || !target || !this.chatId) return;
+    this.set({ handoff: { ...panel, busy: true, error: null } });
+    try {
+      const { handoffId } = await this.o.host.call<{ handoffId: string }>(HANDOFF_METHODS.prepare, {
+        fromChatId: this.chatId,
+        files: panel.files
+          .split("\n")
+          .map((f) => f.trim())
+          .filter(Boolean),
+        note: panel.note,
+      });
+      const sent = await this.o.host.call<HandoffSent>(HANDOFF_METHODS.send, {
+        handoffId,
+        destination: panel.destination,
+        to: { profileId: target.profileId, root: target.root },
+      });
+      const where = sent.copied.length ? `: ${sent.copied.join(", ")}` : "";
+      this.set({ handoff: null, handoffNotice: `Handed off to ${target.label}${where}` });
+    } catch (e) {
+      const error = (e as RpcError).message ?? "The handoff failed.";
+      this.set({ handoff: { ...panel, busy: false, error } });
     }
   }
 
