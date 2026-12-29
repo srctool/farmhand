@@ -902,6 +902,72 @@ test("FR-27 the chat's tab names the project, not the id in Croft's address", ()
   assert.doesNotMatch(html, /7f3a9c/);
 });
 
+// FR-29: hand files and a note to a chat in another open project.
+const TARGETS = [{ id: "p2", name: "Website", root: "croft://local/p2/" }];
+function handoffSetup(fail: Record<string, unknown> = {}) {
+  const calls: Array<[string, unknown]> = [];
+  const host: ChatHost = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      calls.push([method, params]);
+      if (method in fail) throw fail[method];
+      if (method === "farmhand.chat.outputs") return { files: [{ path: "/p/a.md" }] } as T;
+      if (method === "farmhand.profiles.list")
+        return { profiles: [{ id: "work", name: "Work" }], current: "work" } as T;
+      if (method === "farmhand.handoff.prepare") return { handoffId: "h1" } as T;
+      if (method === "farmhand.handoff.send") return { chatId: "c2", copied: ["in/a.md"] } as T;
+      return {} as T;
+    },
+  };
+  const c = new ChatController({ ...OPTS, host, projects: async () => TARGETS });
+  c.chatId = "chat-1";
+  return { c, calls };
+}
+
+test("FR-29 the panel offers the files the chat wrote and the open projects", async () => {
+  const { c } = handoffSetup();
+  await c.openHandoff();
+  const html = render(c.state);
+  assert.match(html, /data-handoff="files"[^>]*>\/p\/a\.md</);
+  assert.match(html, /Website · Work/);
+});
+
+test("FR-29 sending prepares, sends to the chosen project and says where the files went", async () => {
+  const { c, calls } = handoffSetup();
+  await c.openHandoff();
+  c.editHandoff("note", "look");
+  c.editHandoff("destination", "in");
+  await c.sendHandoff();
+  assert.deepEqual(calls.at(-2), [
+    "farmhand.handoff.prepare",
+    { fromChatId: "chat-1", files: ["/p/a.md"], note: "look" },
+  ]);
+  assert.deepEqual(calls.at(-1), [
+    "farmhand.handoff.send",
+    { handoffId: "h1", destination: "in", to: { profileId: "work", root: "croft://local/p2/" } },
+  ]);
+  assert.match(render(c.state), /Handed off to Website · Work: in\/a\.md/);
+  assert.doesNotMatch(render(c.state), /data-handoff="note"/);
+});
+
+test("FR-29 a refused copy keeps the panel and says why", async () => {
+  const { c } = handoffSetup({ "farmhand.handoff.send": { message: "a.md was not copied." } });
+  await c.openHandoff();
+  await c.sendHandoff();
+  const html = render(c.state);
+  assert.match(html, /a\.md was not copied\./);
+  assert.match(html, /data-handoff="note"/);
+});
+
+test("FR-29 a chat that has not started has nothing to hand off", () => {
+  assert.doesNotMatch(render(base()), /data-action="handoff"/);
+});
+
+test("FR-29 a resumed chat with no message yet says what to do first", async () => {
+  const { c } = handoffSetup();
+  c.chatId = null;
+  await c.openHandoff();
+  assert.match(render(c.state), /Send a message in this chat first/);
+});
 // Tend's "Ask Farmhand about this" (Tend FR-25): the reference goes into the prompt, never to Claude.
 function askHost(asks: unknown[]) {
   const calls: Array<[string, unknown]> = [];

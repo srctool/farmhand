@@ -5,6 +5,7 @@ All notable changes to Farmhand. The format follows [Keep a Changelog](https://k
 ## Unreleased
 
 ### Added
+- Handoff between chats: **Hand off…** sends chosen files and a note to a new chat in another open project, under the profile you pick. Croft asks before each file is copied. Needs Croft 0.10.0 or newer. Open Farmhand once in the other project first.
 - Ask Farmhand about this: code referred to from Tend is put into the chat's prompt, with its file and lines. It is never sent for you.
 
 ## 0.1.1

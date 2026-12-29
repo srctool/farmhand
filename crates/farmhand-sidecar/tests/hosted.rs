@@ -84,6 +84,13 @@ struct Host {
     notices_tx: UnboundedSender<(&'static str, Value)>,
     notices: UnboundedReceiver<(&'static str, Value)>,
     next_process: u32,
+    /// The project the calls come from: Croft gives a sidecar the path of no other one.
+    active: &'static str,
+    projects: HashMap<&'static str, PathBuf>,
+    /// The params of every `fs.copyTo`.
+    copies: Vec<Value>,
+    /// What `fs.copyTo` answers instead of copying.
+    copy_error: Option<(ErrorCode, &'static str)>,
 }
 
 fn error(code: ErrorCode, data_code: &str, message: &str) -> RpcError {
@@ -129,8 +136,35 @@ impl Host {
             }
             // The project's address is Croft's; only the sidecar gets the folder (ADR-64).
             "fs.localPath" => {
-                assert_eq!(params["uri"], "croft://local/p1/");
-                Ok(json!({"path": std::env::temp_dir().display().to_string()}))
+                let (id, _) = address(params["uri"].as_str().unwrap_or(""));
+                if id != self.active {
+                    Err(error(
+                        ErrorCode::PermissionDenied,
+                        "croft-broker-call-denied",
+                        "That address is outside this project.",
+                    ))
+                } else {
+                    let dir = self
+                        .projects
+                        .get(id.as_str())
+                        .cloned()
+                        .unwrap_or_else(std::env::temp_dir);
+                    Ok(json!({"path": dir.display().to_string()}))
+                }
+            }
+            "fs.copyTo" => {
+                self.copies.push(params.clone());
+                match self.copy_error {
+                    Some((code, data)) => Err(error(code, data, "no")),
+                    None => {
+                        let path = |key: &str| {
+                            let (id, rest) = address(params[key].as_str().unwrap_or(""));
+                            self.projects[id.as_str()].join(rest)
+                        };
+                        std::fs::copy(path("uri"), path("to")).expect("copy");
+                        Ok(Value::Null)
+                    }
+                }
             }
             "storage.path" => Ok(json!({"path": self.storage.display().to_string()})),
             "process.spawn" => self.spawn(&params),
@@ -357,6 +391,10 @@ async fn ready(extra: &[(&str, &str)], refuse: Refuse) -> (Host, tokio::runtime:
         notices_tx,
         notices,
         next_process: 0,
+        active: "p1",
+        projects: HashMap::new(),
+        copies: Vec::new(),
+        copy_error: None,
     };
     let params = InitializeParams {
         api_version: croft_protocol::api_version(),
@@ -375,6 +413,13 @@ async fn ready(extra: &[(&str, &str)], refuse: Refuse) -> (Host, tokio::runtime:
         .await;
     host.send(handshake::initialized()).await;
     (host, pool)
+}
+
+/// `croft://local/<project>/<path>` as its two parts.
+fn address(uri: &str) -> (String, String) {
+    let rest = uri.strip_prefix("croft://local/").expect("an address");
+    let (id, path) = rest.split_once('/').expect("a project");
+    (id.to_owned(), path.to_owned())
 }
 
 struct Instant;
@@ -535,6 +580,215 @@ async fn m4_71_a_chat_started_at_crofts_address_runs_in_the_projects_folder() {
     pool.shutdown_background();
 }
 
+/// Two open projects, a chat in the first with a file to hand over, and Farmhand seen once in the
+/// second. Returns the folders and the source chat.
+async fn two_projects(host: &mut Host) -> (PathBuf, PathBuf, String) {
+    let one = host.storage.join("one");
+    let two = host.storage.join("two");
+    std::fs::create_dir_all(&one).expect("dir");
+    std::fs::create_dir_all(host.storage.join("home/.claude/projects")).expect("dir");
+    std::fs::create_dir_all(two.join("inbox")).expect("dir");
+    std::fs::write(one.join("gem.bonsai"), "a tree").expect("file");
+    host.projects.insert("p1", one.clone());
+    host.projects.insert("p2", two.clone());
+
+    host.active = "p2";
+    host.request(
+        "farmhand.sessions.list",
+        json!({"root": "croft://local/p2/"}),
+    )
+    .await
+    .outcome
+    .expect("list");
+    host.active = "p1";
+    let mut params = start_params(&one);
+    params["root"] = json!("croft://local/p1/");
+    let started = host
+        .request("farmhand.chat.start", params)
+        .await
+        .outcome
+        .expect("start");
+    host.until(is_state("idle")).await;
+    let chat = started["chatId"].as_str().expect("chat").to_owned();
+    (one, two, chat)
+}
+
+async fn prepare(host: &mut Host, chat: &str, file: &str) -> Response {
+    host.request(
+        "farmhand.handoff.prepare",
+        json!({"fromChatId": chat, "files": [file], "note": "Please review the tree."}),
+    )
+    .await
+}
+
+fn to_p2(id: &Value) -> Value {
+    json!({"handoffId": id["handoffId"], "destination": "inbox",
+           "to": {"profileId": "personal", "root": "croft://local/p2/"}})
+}
+
+fn data_code(r: Response) -> String {
+    let e = r.outcome.expect_err("refused");
+    e.data.expect("data")["code"]
+        .as_str()
+        .expect("code")
+        .to_owned()
+}
+
+#[tokio::test]
+async fn fr_29_ac_10_a_handoff_copies_the_file_and_tells_a_new_chat_there() {
+    let (mut host, pool) = ready(&[], Refuse::Nothing).await;
+    let (_, two, chat) = two_projects(&mut host).await;
+    let id = prepare(&mut host, &chat, "gem.bonsai")
+        .await
+        .outcome
+        .expect("prepare");
+    assert!(host.copies.is_empty(), "nothing is copied before send");
+
+    let sent = host
+        .request("farmhand.handoff.send", to_p2(&id))
+        .await
+        .outcome
+        .expect("send");
+    assert_eq!(
+        host.copies,
+        [json!({"uri": "croft://local/p1/gem.bonsai", "to": "croft://local/p2/inbox/gem.bonsai"})]
+    );
+    assert_eq!(sent["copied"], json!(["inbox/gem.bonsai"]));
+    assert_ne!(sent["chatId"], json!(chat));
+    assert_eq!(
+        std::fs::read_to_string(two.join("inbox/gem.bonsai")).expect("copied"),
+        "a tree"
+    );
+    while !host
+        .writes
+        .iter()
+        .any(|w| w.contains("Please review the tree."))
+    {
+        host.step().await;
+    }
+    let note = host
+        .writes
+        .iter()
+        .find(|w| w.contains("Please review"))
+        .expect("sent");
+    assert!(note.contains("inbox/gem.bonsai"), "{note}");
+    // The other chat learns nothing about where it came from.
+    assert!(!note.contains("/one"), "{note}");
+    let spawned = host.spawns.last().expect("spawn");
+    assert_eq!(spawned["cwdPath"], json!(two.display().to_string()));
+    pool.shutdown_background();
+}
+
+#[tokio::test]
+async fn fr_29_a_copy_the_user_refuses_sends_nothing() {
+    let (mut host, pool) = ready(&[], Refuse::Nothing).await;
+    let (_, _, chat) = two_projects(&mut host).await;
+    let id = prepare(&mut host, &chat, "gem.bonsai")
+        .await
+        .outcome
+        .expect("prepare");
+    let spawns = host.spawns.len();
+    host.copy_error = Some((ErrorCode::PermissionDenied, "croft-broker-call-denied"));
+    let r = host.request("farmhand.handoff.send", to_p2(&id)).await;
+    assert_eq!(data_code(r), "farmhand-handoff-copy-refused");
+    assert_eq!(host.spawns.len(), spawns, "no chat was started");
+    pool.shutdown_background();
+}
+
+#[tokio::test]
+async fn fr_29_an_older_croft_and_an_existing_file_are_said_plainly() {
+    let (mut host, pool) = ready(&[], Refuse::Nothing).await;
+    let (_, _, chat) = two_projects(&mut host).await;
+    let id = prepare(&mut host, &chat, "gem.bonsai")
+        .await
+        .outcome
+        .expect("prepare");
+    for (code, data, want) in [
+        (
+            ErrorCode::MethodNotFound,
+            "croft-api-call-unknown",
+            "farmhand-handoff-host-tooOld",
+        ),
+        (
+            ErrorCode::InternalError,
+            "croft-fs-call-exists",
+            "farmhand-handoff-copy-exists",
+        ),
+    ] {
+        host.copy_error = Some((code, data));
+        let r = host.request("farmhand.handoff.send", to_p2(&id)).await;
+        assert_eq!(data_code(r), want);
+    }
+    pool.shutdown_background();
+}
+
+#[tokio::test]
+async fn fr_29_a_project_farmhand_has_not_seen_is_refused_before_copying() {
+    let (mut host, pool) = ready(&[], Refuse::Nothing).await;
+    let (_, _, chat) = two_projects(&mut host).await;
+    let id = prepare(&mut host, &chat, "gem.bonsai")
+        .await
+        .outcome
+        .expect("prepare");
+    let mut params = to_p2(&id);
+    params["to"]["root"] = json!("croft://local/p3/");
+    let r = host.request("farmhand.handoff.send", params).await;
+    assert_eq!(data_code(r), "farmhand-handoff-target-unknown");
+    assert!(host.copies.is_empty());
+    pool.shutdown_background();
+}
+
+#[tokio::test]
+async fn fr_29_only_files_of_the_chats_own_folder_can_be_handed_over() {
+    let (mut host, pool) = ready(&[], Refuse::Nothing).await;
+    let (one, two, chat) = two_projects(&mut host).await;
+    std::fs::write(two.join("secret"), "x").expect("file");
+    for file in [
+        "../two/secret".to_owned(),
+        two.join("secret").display().to_string(),
+    ] {
+        let r = prepare(&mut host, &chat, &file).await;
+        assert_eq!(data_code(r), "farmhand-handoff-file-outside", "{file}");
+    }
+    // An absolute path inside the folder (what Outputs lists) is fine.
+    let inside = one.join("gem.bonsai").display().to_string();
+    prepare(&mut host, &chat, &inside)
+        .await
+        .outcome
+        .expect("inside");
+    pool.shutdown_background();
+}
+
+#[tokio::test]
+async fn fr_29_a_handoff_can_go_to_a_chat_that_is_already_there() {
+    let (mut host, pool) = ready(&[], Refuse::Nothing).await;
+    let (_, two, chat) = two_projects(&mut host).await;
+    host.active = "p2";
+    let mut params = start_params(&two);
+    params["root"] = json!("croft://local/p2/");
+    let other = host
+        .request("farmhand.chat.start", params)
+        .await
+        .outcome
+        .expect("start");
+    host.active = "p1";
+    let id = prepare(&mut host, &chat, "gem.bonsai")
+        .await
+        .outcome
+        .expect("prepare");
+    let sent = host
+        .request(
+            "farmhand.handoff.send",
+            json!({"handoffId": id["handoffId"], "destination": "",
+                   "to": {"chatId": other["chatId"]}}),
+        )
+        .await
+        .outcome
+        .expect("send");
+    assert_eq!(sent["chatId"], other["chatId"]);
+    assert_eq!(sent["copied"], json!(["gem.bonsai"]));
+    pool.shutdown_background();
+}
 // Tend's "Ask Farmhand about this" (Tend FR-25): Farmhand provides `srctool.farmhand/ask@1`.
 fn attach(params: Value) -> Value {
     json!({"interface": "srctool.farmhand/ask@1", "method": "attach", "params": params})

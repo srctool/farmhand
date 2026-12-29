@@ -9,6 +9,7 @@
 //! Chat context, compact, outputs and connectors read what the runner saw (`Shared`).
 
 mod ask;
+mod handoff;
 mod manage;
 
 use std::collections::HashMap;
@@ -111,6 +112,11 @@ struct Shared {
     chat_root: HashMap<String, String>,
     /// Shell calls still running, by tool call id: their command line.
     shell_calls: HashMap<String, String>,
+    /// Croft's project addresses and the folders they stand for, as far as Croft has said.
+    roots: HashMap<String, String>,
+    /// Handoffs prepared and not yet sent (FR-29).
+    handoffs: HashMap<String, handoff::Handoff>,
+    next_handoff: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -1883,27 +1889,6 @@ impl App {
     }
 }
 
-/// A view knows the project only by Croft's address (`croft://…`); `claude`, its history and the
-/// folder checks need the folder, which Croft gives a sidecar only (ADR-64, `fs.direct`).
-async fn local_root(ctx: &Context, mut params: Value) -> Result<Value, RpcError> {
-    let Some(uri) = params["root"]
-        .as_str()
-        .filter(|r| r.starts_with("croft://"))
-    else {
-        return Ok(params);
-    };
-    let found: Value = ctx
-        .client
-        .call("fs.localPath", &json!({"uri": uri}))
-        .await?;
-    params["root"] = json!(
-        found["path"]
-            .as_str()
-            .ok_or_else(|| invalid("fs.localPath"))?
-    );
-    Ok(params)
-}
-
 /// The sidecar with every method Farmhand serves.
 pub fn sprout(app: Arc<App>) -> Sprout {
     let a = app.clone();
@@ -1937,7 +1922,7 @@ pub fn sprout(app: Arc<App>) -> Sprout {
                 async move {
                     let (b, c) = (a.clone(), ctx.clone());
                     a.on_pool(&ctx, async move {
-                        let p = local_root(&c, p).await?;
+                        let p = b.local_root(&c, p).await?;
                         b.$method(c, p).await
                     })
                     .await
@@ -1952,6 +1937,8 @@ pub fn sprout(app: Arc<App>) -> Sprout {
     route!("farmhand.profiles.switch", profiles_switch);
     route!("farmhand.profiles.status", profiles_status);
     route!("farmhand.profiles.signIn", profiles_sign_in);
+    route!("farmhand.handoff.prepare", handoff_prepare);
+    route!("farmhand.handoff.send", handoff_send);
     route!("farmhand.mode.set", mode_set);
     route!("farmhand.tend.settings", tend_settings);
     route!("farmhand.tend.set", tend_set);

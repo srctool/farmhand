@@ -39,6 +39,10 @@ export interface ViewState {
   /** The session shown, `null` for a chat not started. */
   current?: string | null;
   modeError?: string | null;
+  /** FR-29: the open handoff panel. */
+  handoff?: HandoffPanel | null;
+  /** What the last handoff did. */
+  handoffNotice?: string | null;
   /** Tool rows the user expanded. */
   expanded: ReadonlySet<string>;
   /** Tool results shown in full. */
@@ -59,6 +63,17 @@ export interface ViewState {
   attachError?: string | null;
   /** "Sign in again" is waiting for the browser, or ended without signing in (FR-37). */
   signingIn?: "waiting" | "failed" | null;
+}
+
+export interface HandoffPanel {
+  /** One path per line. */
+  files: string;
+  note: string;
+  destination: string;
+  targets: { label: string; profileId: string; root: string }[];
+  target: number;
+  busy: boolean;
+  error: string | null;
 }
 
 /** The last part of a folder path, for the tab: `/work/demo/` is `demo`. */
@@ -96,9 +111,28 @@ export function render(s: ViewState): string {
     s.pin
       ? `<span class="chip pin" title="${escapeHtml(s.pin.folder)}">${escapeHtml(s.pin.profile)} · ${escapeHtml(folderName(s.pin.folder))}</span>`
       : ""
-  }${mode}<button data-action="menu" aria-haspopup="menu" aria-label="More">⋯</button></header>${modeError}${banner}${findBar(s)}<div class="messages" aria-live="polite">${
+  }${
+    s.current ? '<button data-action="handoff">Hand off…</button>' : ""
+  }${mode}<button data-action="menu" aria-haspopup="menu" aria-label="More">⋯</button></header>${modeError}${handoffPanel(s)}${banner}${findBar(s)}<div class="messages" aria-live="polite">${
     s.loading ? skeleton() : entries(s)
   }</div>${s.exited ? exited(s.exited.stderrTail) : ""}${promptBox(s, banner !== "")}`;
+}
+
+/** F12: files, a note, where they go. Croft asks before each file is copied. */
+function handoffPanel(s: ViewState): string {
+  const notice = s.handoffNotice
+    ? `<p class="note" role="status">${escapeHtml(s.handoffNotice)}</p>`
+    : "";
+  const h = s.handoff;
+  if (!h) return notice;
+  const targets = h.targets
+    .map(
+      (t, i) =>
+        `<option value="${i}"${i === h.target ? " selected" : ""}>${escapeHtml(t.label)}</option>`,
+    )
+    .join("");
+  const error = h.error ? `<p class="error" role="alert">${escapeHtml(h.error)}</p>` : "";
+  return `<section class="handoff" aria-label="Hand off"><label>To<select data-handoff="target">${targets}</select></label><label>Files, one per line<textarea data-handoff="files" rows="3">${escapeHtml(h.files)}</textarea></label><label>Folder in that project<input data-handoff="destination" value="${escapeHtml(h.destination)}" /></label><label>Note<textarea data-handoff="note" rows="3">${escapeHtml(h.note)}</textarea></label>${error}<button class="primary" data-action="handoff-send"${h.busy || !h.targets.length ? " disabled" : ""}>Send</button> <button data-action="handoff-cancel">Cancel</button></section>`;
 }
 
 /** The companion's header: the session list, collapsed to one menu (FR-26). */

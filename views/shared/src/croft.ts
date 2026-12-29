@@ -72,6 +72,24 @@ export async function projectRoot(peer: Peer): Promise<string | null> {
   return first === undefined ? null : pathOfUri(first);
 }
 
+/** The projects open in this field, with the address of each: where a handoff can go (FR-29). */
+export async function openProjects(
+  peer: Peer,
+): Promise<{ id: string; name: string; root: string }[]> {
+  const { projects } = (await peer.request("projects.list")) as {
+    projects: { id: string; name?: string }[];
+  };
+  const found = await Promise.all(
+    projects.map(async (p) => {
+      const { roots } = (await peer.request("projects.roots", { projectId: p.id })) as {
+        roots: string[];
+      };
+      return roots[0] ? { id: p.id, name: p.name ?? p.id, root: roots[0] } : null;
+    }),
+  );
+  return found.filter((p) => p !== null);
+}
+
 /** The open project's name, for labels: its folder reaches a view only as an address. */
 export async function projectName(peer: Peer): Promise<string | null> {
   const { project } = (await peer.request("projects.active")) as {
