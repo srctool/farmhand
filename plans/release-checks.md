@@ -33,6 +33,10 @@ Each needs a real Croft, a real Claude Code or another operating system, which C
 - [ ] The companion's menu at the top lists this project's chats, and **New chat** starts one.
 - [ ] Switch to another field while a chat is open in each mode: each field keeps its own chat (AC-8).
 
+## Handoff (needs Croft 0.10.0 or newer)
+- [ ] With two projects open and Farmhand opened once in each, **Hand off…** sends a `.bonsai` file and a note from a Personal chat to a Work chat in the other project: Croft asks first and names the destination, and the new chat gets the note (AC-10).
+- [ ] **Don't allow** writes nothing and starts no chat.
+
 ## Profiles
 - [ ] Settings › Farmhand › **Profiles…** (and the same item in the Farmhand menu) adds a Work profile for `~/.claude-work`; the list shows only Work's chats, and a new chat writes into that folder (AC-4).
 - [ ] **Sign in again** signs that profile in (FR-22).

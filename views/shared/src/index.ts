@@ -4,6 +4,7 @@
 export {
   applyTheme,
   hostFrom,
+  openProjects,
   type Peer,
   pathOfUri,
   projectName,

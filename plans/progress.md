@@ -345,3 +345,10 @@ Ruling: the version is 0.1.1 although it adds a permission — it repairs 0.1.0 
 Ruling: #34 handoff is not in 0.1.1 — Croft lets a sprout write only inside the open project (srctool/croft#342) — cost if wrong: build it with a write by the sidecar itself, against the rule that the host writes.
 Ruling: #22, #23, #24 and #38 are closed with the release: built and merged, and what is left of them is Wiki's hand checks in `plans/release-checks.md` — cost if wrong: reopen them.
 - 2026-12-27 Release 0.1.1 published as a pre-release from `main` e285e3b (tag `v0.1.1`); the four assets match `SHA256SUMS`. #22, #23, #24 and #38 closed.
+- 2026-12-29 #34 handoff started on `milestone/m3` (Wiki: the sprouts "should able to continue their work now"). #93, #95, #97 and #101 checked as done and closed.
+
+Ruling: the copy is Croft's `fs.copyTo` (0.10.0), called by the sidecar; no staging folder and no new manifest permission — Croft copies and asks itself; `api` stays `^0.8` and an older Croft gets a plain message — cost if wrong: raise `api` to `^0.10`.
+Ruling: a handoff goes to a project that is open in the field and that Farmhand has been opened in since the helper started — Croft gives a sidecar the folder of the calling project only (ADR-64) — cost if wrong: deliver the note when Farmhand next opens there.
+Ruling: the panel offers a new chat only; `handoff.send` also takes `{chatId}` — the chat list gives no chat ids for another project — cost if wrong: add a picker of running chats.
+Ruling: the source chat shows "Handed off to …" until the view reloads, and nothing is written into either transcript but the note — the transcript is Claude Code's store (FH-3) — cost if wrong: keep handoffs in Farmhand's own records.
+Ruling: handoff ships into `milestone/m3` with `api` at `^0.8` although copying needs Croft 0.10.0 (a pre-release) — Wiki approved this on 2026-12-29 ("Yes, merge it"); nothing is released by it — cost if wrong: raise `api` to `^0.10` before the next release.

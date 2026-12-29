@@ -4,6 +4,11 @@ All notable changes to Farmhand. The format follows [Keep a Changelog](https://k
 
 ## Unreleased
 
+## Unreleased
+
+### Added
+- Handoff between chats: **Hand off…** sends chosen files and a note to a new chat in another open project, under the profile you pick. Croft asks before each file is copied. Needs Croft 0.10.0 or newer. Open Farmhand once in the other project first.
+
 ## 0.1.1
 
 What the first try on Croft 0.9.0 found. Handoff between chats is still not in: it needs Croft (srctool/croft#342).
