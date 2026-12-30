@@ -968,3 +968,84 @@ test("FR-29 a resumed chat with no message yet says what to do first", async () 
   await c.openHandoff();
   assert.match(render(c.state), /Send a message in this chat first/);
 });
+// Tend's "Ask Farmhand about this" (Tend FR-25): the reference goes into the prompt, never to Claude.
+function askHost(asks: unknown[]) {
+  const calls: Array<[string, unknown]> = [];
+  const host: ChatHost = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      calls.push([method, params]);
+      if (method === "farmhand.ask.take") return { asks: asks.splice(0) } as T;
+      if (method === "farmhand.chat.start") return { chatId: "chat-1", sessionId: "s1" } as T;
+      return {} as T;
+    },
+  };
+  return { host, calls };
+}
+const ask = {
+  root: "/p",
+  path: "lib/main.dart",
+  startLine: 12,
+  endLine: 14,
+  text: "class Greeting {}",
+  unsaved: true,
+  languageId: "dart",
+  symbol: "Greeting",
+};
+
+test("Tend FR-25 a reference is added to the prompt after what is typed, and not sent", async () => {
+  const { host, calls } = askHost([ask]);
+  const c = new ChatController({ host, ...OPTS });
+  c.setDraft("why?");
+  await c.takeAsks();
+  assert.equal(
+    c.state.draft,
+    "why?\n\nlib/main.dart, lines 12–14 (Greeting, unsaved changes)\n```dart\nclass Greeting {}\n```\n\n",
+  );
+  assert.equal(c.focusRequest, "prompt");
+  assert.ok(!calls.some(([m]) => m === "farmhand.chat.start" || m === "farmhand.chat.send"));
+});
+
+test("Tend FR-25 one line, no text, and code holding a fence", async () => {
+  const { languageId: _l, symbol: _s, ...plain } = ask;
+  const { host } = askHost([
+    { ...plain, endLine: 12, text: "", unsaved: false },
+    { ...plain, text: "a\n```\nb", unsaved: false },
+  ]);
+  const c = new ChatController({ host, ...OPTS });
+  await c.takeAsks();
+  assert.equal(
+    c.state.draft,
+    "lib/main.dart, line 12\n\nlib/main.dart, lines 12–14\n````\na\n```\nb\n````\n\n",
+  );
+});
+
+test("Tend FR-25 a reference from another project starts a chat there and keeps the draft", async () => {
+  const { host, calls } = askHost([]);
+  const c = new ChatController({ host, ...OPTS });
+  c.setDraft("first");
+  await c.send();
+  c.setDraft("why?");
+  const asks = [{ ...ask, root: "/q" }];
+  const other: ChatHost = {
+    async call<T>(method: string, params?: unknown): Promise<T> {
+      if (method === "farmhand.ask.take") return { asks } as T;
+      return host.call<T>(method, params);
+    },
+  };
+  Object.assign(c, { o: { ...OPTS, host: other } });
+  await c.takeAsks();
+  assert.equal(c.chatId, null);
+  assert.match(c.state.draft, /^why\?\n\nlib\/main\.dart/);
+  calls.length = 0;
+  await c.send();
+  const start = calls.find(([m]) => m === "farmhand.chat.start");
+  assert.equal((start?.[1] as { root: string } | undefined)?.root, "/q");
+});
+
+test("Tend FR-25 a helper that cannot answer leaves the prompt as it is", async () => {
+  const { host } = fakeHost({ "farmhand.ask.take": new Error("gone") });
+  const c = new ChatController({ host, ...OPTS });
+  c.setDraft("why?");
+  await c.takeAsks();
+  assert.equal(c.state.draft, "why?");
+});

@@ -76,7 +76,7 @@ async function main(app: HTMLElement): Promise<void> {
     };
     await subscribe(
       croft,
-      ["chat.event", "chat.state", "profile.status", "command", "mode.changed"],
+      ["chat.event", "chat.state", "profile.status", "command", "mode.changed", "ask"],
       (name, payload) => {
         if (name === "chat.event") {
           const p = payload as { chatId: string; event: ChatEvent };
@@ -84,6 +84,9 @@ async function main(app: HTMLElement): Promise<void> {
         } else if (name === "chat.state") {
           controller.onState(payload as ChatStateEvent);
           if (surface === "companion") void controller.loadChats();
+        } else if (name === "ask") {
+          // Another sprout is in front when it asks, so it is the companion that is on screen.
+          if (surface === "companion") void controller.takeAsks();
         } else if (name === "mode.changed") {
           if ((payload as { mode?: string } | null)?.mode === surface) void controller.takeOver();
         } else if (name === "profile.status")
@@ -112,7 +115,7 @@ async function main(app: HTMLElement): Promise<void> {
     const report = (mode: Surface) => void host.call(MODE_METHOD, { mode }).catch(() => undefined);
     croft.onNotification("lifecycle.shown", () => {
       if (surface === "companion") report("companion");
-      void controller.takeOver();
+      void controller.takeOver().then(() => controller.takeAsks());
     });
     croft.onNotification("lifecycle.hidden", () => {
       if (surface === "companion") report("workbench");
@@ -122,6 +125,8 @@ async function main(app: HTMLElement): Promise<void> {
       await controller.loadChats();
     }
     await controller.takeDraft();
+    // After the draft, so that a reference is added to it and not lost under it.
+    await controller.takeAsks();
     // What Croft keeps when the view is frozen: the chat to open again.
     croft.handle("lifecycle.saveState", () => ({ state: { chatId: controller.chatId } }));
   }

@@ -36,6 +36,8 @@ id = "session-panel"
 id = "profiles"
 
 [interfaces]
+# Tend's "Ask Farmhand about this": the sidecar answers it, and the reference goes into the prompt.
+provides = ["srctool.farmhand/ask@1"]
 recommends = ["scm", "terminal", "devices"]
 
 # The pages the host loads: `pnpm build` bundles each into dist/views/<view>/ (scripts/build-views.mjs).

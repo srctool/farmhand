@@ -8,6 +8,7 @@
 //! Profiles and the session list live here too; their settings are kept in the sprout's storage folder.
 //! Chat context, compact, outputs and connectors read what the runner saw (`Shared`).
 
+mod ask;
 mod handoff;
 mod manage;
 
@@ -83,6 +84,8 @@ struct Shared {
     /// What the chat view has not sent, and which chat it is in (FR-26). One per window, in memory
     /// only: it is for the view that replaces this one, not for the next start.
     draft: Option<Value>,
+    /// References from other sprouts that no view has taken yet (`ask`).
+    asks: std::collections::VecDeque<Value>,
     /// Which chat a tool call belongs to: seen in its `toolUse` event.
     tool_chat: HashMap<String, String>,
     /// Per chat: tokens in the window and its size, from the last finished turn.
@@ -1895,6 +1898,21 @@ pub fn sprout(app: Arc<App>) -> Sprout {
             let b = a.clone();
             a.on_pool(&ctx, async move { b.check() }).await
         }
+    });
+    let a = app.clone();
+    s = s.method("providers.call", move |ctx, p: Value| {
+        let a = a.clone();
+        async move {
+            let b = a.clone();
+            let c = ctx.clone();
+            a.on_pool(&ctx, async move { b.providers_call(c, p).await })
+                .await
+        }
+    });
+    let a = app.clone();
+    s = s.method("farmhand.ask.take", move |_ctx, _p: Value| {
+        let a = a.clone();
+        async move { Ok::<_, RpcError>(a.ask_take()) }
     });
     macro_rules! route {
         ($name:literal, $method:ident) => {{

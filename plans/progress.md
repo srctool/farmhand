@@ -352,3 +352,9 @@ Ruling: a handoff goes to a project that is open in the field and that Farmhand 
 Ruling: the panel offers a new chat only; `handoff.send` also takes `{chatId}` — the chat list gives no chat ids for another project — cost if wrong: add a picker of running chats.
 Ruling: the source chat shows "Handed off to …" until the view reloads, and nothing is written into either transcript but the note — the transcript is Claude Code's store (FH-3) — cost if wrong: keep handoffs in Farmhand's own records.
 Ruling: handoff ships into `milestone/m3` with `api` at `^0.8` although copying needs Croft 0.10.0 (a pre-release) — Wiki approved this on 2026-12-29 ("Yes, merge it"); nothing is released by it — cost if wrong: raise `api` to `^0.10` before the next release.
+
+- 2026-12-29 M3-6 Ask Farmhand built on `milestone/m3` (Wiki: "Yes, build it").
+Ruling: `api` stays `^0.8` — Croft serves ranges back to 0.6, so `^0.8` loads on 0.10 — cost if wrong: raise to `^0.10`.
+Ruling: the sidecar keeps the reference until a view takes it (`farmhand.ask.take`, at most 20, in memory) — a companion that is not up yet misses an event — cost if wrong: references are lost when the helper stops.
+Ruling: on the `ask` event only the companion takes it; the workbench takes it when shown or opened — another sprout is in front when it asks — cost if wrong: the reference waits until Farmhand is shown.
+Ruling: a reference from another project starts a new chat there and keeps what was typed — a chat stays in its folder — cost if wrong: offer to stay in the old chat.
